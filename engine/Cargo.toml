@@ -1,0 +1,10 @@
+[package]
+name = "snowmark-engine"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/scerstt/snowmark"
+description = "Scores analog video frames for interference"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

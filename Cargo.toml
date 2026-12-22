@@ -1,0 +1,13 @@
+[workspace]
+members = ["engine", "src-tauri"]
+default-members = ["src-tauri"]
+resolver = "2"
+
+# The engine is one small crate with no dependencies, so whole-program optimisation would only slow the build.
+[profile.release]
+lto = false
+panic = "abort"
+strip = true
+
+[profile.release.package.snowmark-engine]
+codegen-units = 1

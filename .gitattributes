@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+ui/js/engine.wasm.js linguist-generated=true -diff
+test/reference.js linguist-vendored

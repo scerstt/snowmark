@@ -1,0 +1,21 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      # Tests run against an engine compiled from this commit's Rust, not the committed copy.
+      - run: node scripts/build-engine.js
+      - run: |
+          pids=(); for i in 0 1 2 3; do node test/accuracy.js $i/4 & pids+=($!); done
+          node test/sync.js & pids+=($!)
+          for p in "${pids[@]}"; do wait "$p"; done

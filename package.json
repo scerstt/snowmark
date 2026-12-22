@@ -1,0 +1,13 @@
+{
+  "name": "snowmark",
+  "private": true,
+  "license": "MIT",
+  "repository": "github:scerstt/snowmark",
+  "version": "1.0.0",
+  "scripts": {
+    "engine": "node scripts/build-engine.js",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2.8.0" }
+}
