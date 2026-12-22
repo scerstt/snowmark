@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "repository": "github:scerstt/snowmark",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "scripts": {
     "engine": "node scripts/build-engine.js",
     "build": "node scripts/build-app.js",

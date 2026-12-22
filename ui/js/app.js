@@ -11,7 +11,7 @@ let sources = [], result = null, cursor = 0, hover = null, busy = false, nextId 
 // ---- a source: one worker, one file ------------------------------------------
 class Source {
   constructor(name, file, demo) {
-    this.id = nextId++; this.name = name; this.file = file; this.demo = demo; this.state = 'opening'; this.offset = 0; this.rate = 1; this.gain = 1; this.useCrop = true; this.waits = {}; this.req = 0;
+    this.id = nextId++; this.name = name; this.file = file; this.demo = demo; this.state = 'opening'; this.offset = 0; this.rate = 1; this.steps = null; this.gain = 1; this.useCrop = true; this.waits = {}; this.req = 0;
     this.worker = new Worker(workerURL);
     this.worker.onmessage = e => this.on(e.data);
     this.worker.onerror = e => { this.on({ type: 'error', message: 'The analyzer stopped unexpectedly: ' + e.message }); };
@@ -98,7 +98,7 @@ $('go').onclick = async () => {
     const synced = $('same').checked && list.length > 1;
     $('status').textContent = synced ? 'Lining the recordings up…' : ''; await new Promise(r => setTimeout(r, 30));
     const fit = synced ? Cmp.lineUp(list.map(s => s.r)) : null;
-    list.forEach((s, i) => { s.offset = 0; s.rate = 1; s.sync = fit && fit.syncs[i]; if (s.sync && s.sync.ok) { s.offset = s.sync.offset; s.rate = s.sync.rate; } });
+    list.forEach((s, i) => { s.offset = 0; s.rate = 1; s.steps = null; s.sync = fit && fit.syncs[i]; if (s.sync && s.sync.ok) { s.offset = s.sync.offset; s.rate = s.sync.rate; s.steps = s.sync.steps || null; } });
     result = { list, synced, ref: list[fit ? fit.ref : 0], freeze: opts.freezeIsLoss }; await levelSources(); resetRange(); openView(true); build(); compute(); jumpGap(); $('status').textContent = '';
   } catch (e) { $('status').textContent = 'The comparison failed: ' + e.message; console.error(e); } finally { busy = false; const t = $('status').textContent; refresh(); if (t) $('status').textContent = t; }
 };
@@ -120,7 +120,7 @@ const clarity = s => s.look ? s.look.detail || 1 : 1; // fine detail relative to
 
 // ---- results -------------------------------------------------------------------
 const endOf = s => s.r.t[s.r.t.length - 1] + 1 / s.info.fps;
-const toRef = (s, t) => (t - s.offset) / s.rate; // a source's own time on the reference's clock
+const toRef = Cmp.toRef; // a source's own time on the reference's clock
 const isRanked = s => !s.sync || s.sync.ok; // a recording that couldn't be lined up would be judged on different moments
 const ranked = () => result.list.filter(isRanked);
 const spanOf = s => ({ from: toRef(s, 0), to: toRef(s, endOf(s)) });
@@ -129,20 +129,50 @@ function bounds() { // on the reference's clock
   const c = result.cover = Cmp.coverage(L.map(spanOf)); result.overlap = c.to > c.from;
   return result.overlap ? [c.from, c.to] : [Math.min(...L.map(s => spanOf(s).from)), Math.max(...L.map(s => spanOf(s).to))];
 }
-function resetRange() { const [a, b] = bounds(); result.from = a; result.to = b; showRange(); }
-function showRange() { $('from').value = result.from.toFixed(2); $('to').value = result.to.toFixed(2); }
+function resetRange() {
+  const [a, b] = bounds(), spans = result.synced ? ranked().map(spanOf) : [{ from: a, to: b }]; result.from = a; result.to = b;
+  result.view = [Math.min(...spans.map(s => s.from)), Math.max(...spans.map(s => s.to))]; result.limits = [a, b]; showRange(); // the strips show every recording in full
+}
+// Moves the in or out point, keeping it inside the shared section and at least a moment away from the other one.
+function moveMark(which, t) {
+  const [a, b] = result.limits, least = Math.min(0.5, b - a);
+  if (which === 'in') result.from = Math.max(a, Math.min(result.to - least, t)); else result.to = Math.min(b, Math.max(result.from + least, t));
+  showRange(); drawStrips(); if (!moveMark.timer) moveMark.timer = setTimeout(() => { moveMark.timer = 0; if (result && result.st) compute(); }, 60); // rescoring every pixel would stutter
+}
+const inView = t => Math.min(result.view[1], Math.max(result.view[0], t));
+function showRange() {
+  $('from').value = result.from.toFixed(2); $('to').value = result.to.toFixed(2);
+  const [lo, hi] = result.view, [a, b] = result.limits;
+  if (result.marks) for (const [k, t] of [['in', result.from], ['out', result.to]]) { const m = result.marks[k]; m.style.left = (t - lo) / (hi - lo) * 100 + '%'; m.setAttribute('aria-valuemin', a.toFixed(1)); m.setAttribute('aria-valuemax', b.toFixed(1)); m.setAttribute('aria-valuenow', t.toFixed(2)); m.setAttribute('aria-valuetext', sec(t)); }
+  if (result.marks) { result.marks.bar.style.left = (result.from - lo) / (hi - lo) * 100 + '%'; result.marks.bar.style.right = (hi - result.to) / (hi - lo) * 100 + '%'; result.marks.label.textContent = 'Comparing ' + dur(result.to - result.from); }
+}
+function buildMarks() {
+  const track = el('div', { className: 'track' }), bar = el('i'), label = el('div', { className: 'name' }), marks = { bar, label };
+  const timeAt = e => { const r = track.getBoundingClientRect(), [lo, hi] = result.view; return lo + (e.clientX - r.left) / r.width * (hi - lo); };
+  for (const k of ['in', 'out']) {
+    const m = marks[k] = el('div', { className: 'mark ' + k, tabIndex: 0, textContent: k === 'in' ? 'In' : 'Out', title: 'Drag to change what is compared' }); let grab = null;
+    m.setAttribute('role', 'slider'); m.setAttribute('aria-label', k === 'in' ? 'Start of the comparison' : 'End of the comparison');
+    const at = () => k === 'in' ? result.from : result.to;
+    m.onpointerdown = e => { if (e.button) return; m.setPointerCapture(e.pointerId); grab = at() - timeAt(e); m.focus({ preventScroll: true }); e.preventDefault(); };
+    m.onpointermove = e => { if (grab !== null) moveMark(k, timeAt(e) + grab); };
+    m.onpointerup = m.onpointercancel = () => { grab = null; };
+    m.onkeydown = e => { const d = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1 }[e.key]; if (d) moveMark(k, at() + d * (e.shiftKey ? 1 : 0.1)); else if (e.key === 'Home' || e.key === 'End') moveMark(k, result.limits[e.key === 'Home' ? 0 : 1]); else return; e.preventDefault(); };
+  }
+  track.append(bar, marks.in, marks.out); result.marks = marks; return el('div', { className: 'strip marks' }, label, track);
+}
 $('all').onclick = () => { resetRange(); compute(); };
 $('from').onchange = $('to').onchange = () => { const [a, b] = bounds(), f = +$('from').value, t = +$('to').value; if (t > f) { result.from = Math.max(a, f); result.to = Math.min(b, t); if (result.to <= result.from) { result.from = a; result.to = b; } } showRange(); compute(); };
 
 function build() {
   const { list, synced } = result; $('strips').replaceChildren(); $('views').replaceChildren(); $('all').textContent = synced ? 'Whole shared section' : 'Whole recording';
+  $('strips').append(buildMarks()); showRange();
   list.forEach((s, i) => {
     const sync = !synced ? null : s === result.ref ? el('div', { className: 'sync', textContent: 'Time reference' }) :
-      el('div', { className: 'sync' }, el('label', {}, 'Offset ', el('input', { type: 'number', step: '0.01', value: s.sync.ok ? s.offset.toFixed(2) : '', placeholder: 'Not set', onchange: async e => { if (e.target.value === '' || !isFinite(e.target.value)) { e.target.value = s.sync.ok ? s.offset.toFixed(2) : ''; return; } s.offset = +e.target.value; s.rate = 1; s.sync = { ok: true, manual: true }; note(); await levelSources(); resetRange(); compute(); show(); } }), ' s'), el('div', { className: 'note' }));
-    const c = el('canvas', { tabIndex: 0, ariaLabel: 'Integrity over time' }); s.nameEls = [el('div', { className: 'name' })];
-    const row = el('div', { className: 'strip' }, el('div', {}, s.nameEls[0], sync), c); $('strips').append(row); s.strip = c;
-    const note = () => { const n = row.querySelector('.note'); if (n) { n.className = 'note' + (s.sync.ok ? '' : ' bad'); n.textContent = s.sync.manual ? 'Set by hand' : s.sync.ok ? 'Matched automatically' + (s.rate !== 1 ? ', clock drift corrected' : '') : '⚠ No match, so not ranked. Set the offset to include it.'; } row.classList.toggle('out', !isRanked(s)); }; note();
-    const at = e => { const b = c.getBoundingClientRect(); return result.from + Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * (result.to - result.from); };
+      el('div', { className: 'sync' }, el('label', {}, 'Offset ', el('input', { type: 'number', step: '0.01', value: s.sync.ok ? s.offset.toFixed(2) : '', placeholder: 'Not set', onchange: async e => { if (e.target.value === '' || !isFinite(e.target.value)) { e.target.value = s.sync.ok ? s.offset.toFixed(2) : ''; return; } s.offset = +e.target.value; s.rate = 1; s.steps = null; s.sync = { ok: true, manual: true }; note(); await levelSources(); resetRange(); compute(); show(); } }), ' s'), el('div', { className: 'note' }));
+    const c = el('canvas', { tabIndex: 0, ariaLabel: 'Integrity over time' }); s.nameEls = [el('span')]; s.stripScore = el('b');
+    const row = el('div', { className: 'strip' }, el('div', {}, el('div', { className: 'name' }, s.nameEls[0], s.stripScore), sync), c); $('strips').append(row); s.strip = c;
+    const note = () => { const n = row.querySelector('.note'); if (n) { n.className = 'note' + (s.sync.ok ? '' : ' bad'); n.textContent = s.sync.manual ? 'Set by hand' : s.sync.ok ? 'Matched automatically' + (s.rate !== 1 || s.steps ? ', timing corrected' : '') : '⚠ No match, so not ranked. Set the offset to include it.'; } row.classList.toggle('out', !isRanked(s)); }; note();
+    const at = e => { const b = c.getBoundingClientRect(); const [lo, hi] = result.view; return lo + Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * (hi - lo); };
     c.onpointermove = e => { hover = at(e); drawStrips(); tip(e, sec(hover) + '\n' + list.map(x => `${x.name}: ${isRanked(x) ? scoreAt(x, hover) : 'not lined up'}`).join('\n')); };
     c.onpointerleave = () => { hover = null; $('tip').hidden = true; drawStrips(); };
     c.onclick = e => { cursor = at(e); show(); }; c.onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1); else return; e.preventDefault(); };
@@ -154,10 +184,10 @@ function build() {
 }
 function renderNames() { for (const s of result.list) for (const n of s.nameEls) n.textContent = s.name; if (result.st) summary(); }
 function tip(e, text) { const t = $('tip'); t.textContent = text; t.hidden = false; const w = t.offsetWidth, h = t.offsetHeight; t.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + 'px'; t.style.top = (e.clientY + h + 24 > innerHeight ? e.clientY - h - 12 : e.clientY + 16) + 'px'; }
-const idxAt = (s, t) => { const x = t * s.rate + s.offset; return x < -0.05 || x > endOf(s) + 0.05 ? -1 : Cmp.nearest(s.r.t, x); };
+const idxAt = (s, t) => { const x = Cmp.toOwn(s, t); return Cmp.skipped(s, t) || x < -0.05 || x > endOf(s) + 0.05 ? -1 : Cmp.nearest(s.r.t, x); };
 const scoreAt = (s, t) => { const i = idxAt(s, t); return i < 0 ? 'no footage' : pct(s.r.score[i]); };
 
-function compute() { result.st = Cmp.stats(ranked(), result.synced, result.from, result.to, result.freeze); cursor = Math.min(result.to, Math.max(result.from, cursor)); renderNames(); drawStrips(); }
+function compute() { result.st = Cmp.stats(ranked(), result.synced, result.from, result.to, result.freeze); cursor = inView(cursor); ranked().forEach((s, i) => { s.stripScore.textContent = result.st.per[i] ? pct(result.st.per[i].mean) : ''; }); renderNames(); drawStrips(); }
 
 function summary() {
   const { list, st, synced, ref } = result, order = ranked().map((s, i) => ({ s, p: st.per[i] })).filter(x => x.p).sort((a, b) => b.p.mean - a.p.mean);
@@ -211,7 +241,7 @@ function fairness(order, unmatched) {
     const length = cover.to - cover.from, count = list.length === 2 ? 'both' : `all ${list.length}`, part = result.to - result.from;
     const hand = list.filter(s => s.sync && s.sync.manual);
     if (hand.length) add('warn', `${names(hand.map(s => s.name))} ${hand.length > 1 ? 'were' : 'was'} lined up by hand. Check that the frames below show the same moment.`);
-    add('ok', `${hand.length ? '' : 'Same flight, matched frame by frame. '}Compared the ${dur(length)} that ${count} recordings share${length - part > 0.05 ? `, narrowed to ${dur(part)} by the From and to boxes` : ''}.`);
+    add('ok', `${hand.length ? '' : 'Same flight, matched frame by frame. '}Compared the ${dur(length)} that ${count} recordings share${length - part > 0.05 ? `, narrowed to ${dur(part)} by the In and Out markers` : ''}.`);
     const spare = list.map(s => { const { from, to } = spanOf(s), a = cover.from - from, b = to - cover.to, bits = [a >= 0.5 ? `the first ${dur(a)}` : '', b >= 0.5 ? `the last ${dur(b)}` : ''].filter(Boolean); return bits.length ? `${bits.join(' and ')} of ${s.name}` : ''; }).filter(Boolean);
     if (spare.length) add('ok', `Not used, because not every recording covers it: ${spare.join('; ')}.`);
     if (cover.limit) { const who = cover.limit.who.map(i => list[i].name), many = who.length > 1; add('warn', `${names(who)} ${many ? 'cut' : 'cuts'} this comparison short. Without ${many ? 'them' : 'it'}, the others share ${dur(cover.limit.length)}.`); }
@@ -219,6 +249,7 @@ function fairness(order, unmatched) {
   if (synced) {
     const drift = list.filter(s => s.rate !== 1), level = list.filter(s => s.look && Math.abs(s.look.gain - 1) >= 0.05), blind = list.filter(s => s !== result.ref && !s.look), soft = order.filter(x => isSoft(x.s));
     if (drift.length) add('ok', `Clock drift corrected for ${names(drift.map(s => `${s.name} (${((s.rate - 1) * 100).toFixed(2)}%)`))}.`);
+    const jumpy = list.filter(s => s.steps); if (jumpy.length) add('ok', `Brought back into step after a recorder paused: ${names(jumpy.map(s => `${s.name} (${s.steps.length - 1} time${s.steps.length > 2 ? 's' : ''})`))}.`);
     if (level.length) add('ok', `Sharpness and contrast evened out, because a soft or flat picture hides static: ${names(level.map(s => `${s.name} shows ${Math.round(Math.abs(s.look.gain - 1) * 100)}% ${s.look.gain < 1 ? 'less' : 'more'} ${s.look.detail ? 'fine detail' : 'contrast'} than ${ref}`))}.`);
     if (blind.length) add('warn', `Too few clean moments to compare the sharpness of ${names(blind.map(s => s.name))} with ${ref}.`);
     if (soft.length) add('warn', `${names(soft.map(x => x.s.name))} ${soft.length > 1 ? 'have' : 'has'} a noticeably softer picture. The correction can't recover everything blur hides, so the score may still flatter ${soft.length > 1 ? 'them' : 'it'} by up to about 8%.`);
@@ -228,20 +259,26 @@ function fairness(order, unmatched) {
   box.replaceChildren(el('h3', { textContent: 'Is this a fair comparison?' }), ...notes.map(([k, t]) => el('p', { className: k }, el('b', { textContent: k === 'ok' ? '✓' : '⚠', ariaLabel: k === 'ok' ? 'Good' : 'Caution' }), el('span', { textContent: t }))));
 }
 
+const MARK = '#ffc53d';
 function drawStrips() {
-  const { list, from, to } = result, css = getComputedStyle(document.documentElement), blue = css.getPropertyValue('--blue'), red = css.getPropertyValue('--critical');
+  const { list, view: [from, to] } = result, css = getComputedStyle(document.documentElement), blue = css.getPropertyValue('--blue'), red = css.getPropertyValue('--critical');
   for (const s of list) {
     const c = s.strip, w = c.clientWidth, h = 74, k = devicePixelRatio || 1; if (!w) continue; if (c.width !== Math.round(w * k)) { c.width = Math.round(w * k); c.height = h * k; }
     const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
     const X = t => (t - from) / (to - from) * w, Y = v => h - 5 - v / 100 * (h - 10), n = Math.ceil(w / 2), sum = new Float64Array(n), cnt = new Uint32Array(n), lo = new Float32Array(n).fill(101), hi = new Float32Array(n).fill(-1), lost = new Uint8Array(n), r = s.r;
     g.fillStyle = '#303030'; for (const v of [0, 50, 100]) g.fillRect(0, Math.round(Y(v)), w, 1);
     for (let i = 0; i < r.t.length; i++) { const b = Math.floor(X(toRef(s, r.t[i])) / 2);
-      if (result.freeze && i && r.t[i] - r.t[i - 1] > Cmp.GAP) for (let q = Math.max(0, Math.floor(X(toRef(s, r.t[i - 1])) / 2) + 1); q < Math.min(n, b); q++) { lost[q] = 1; cnt[q] = 1; lo[q] = hi[q] = 0; }
+      if (result.freeze && i && toRef(s, r.t[i]) - toRef(s, r.t[i - 1]) > Cmp.GAP) for (let q = Math.max(0, Math.floor(X(toRef(s, r.t[i - 1])) / 2) + 1); q < Math.min(n, b); q++) { lost[q] = 1; cnt[q] = 1; lo[q] = hi[q] = 0; }
       if (b < 0 || b >= n) continue; const v = r.score[i]; sum[b] += v; cnt[b]++; lo[b] = Math.min(lo[b], v); hi[b] = Math.max(hi[b], v); if (r.flags[i] & 3) lost[b] = 1; }
     const pts = []; for (let b = 0; b < n; b++) if (cnt[b]) pts.push([b * 2 + 1, sum[b] / cnt[b], lo[b], hi[b]]);
     g.fillStyle = red; for (let b = 0; b < n; b++) if (lost[b]) g.fillRect(b * 2, h - 5, 2, 5);
     g.globalAlpha = 0.28; g.fillStyle = blue; g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p[0], Y(p[3]))); for (let i = pts.length - 1; i >= 0; i--) g.lineTo(pts[i][0], Y(pts[i][2])); g.fill(); g.globalAlpha = 1;
     g.strokeStyle = blue; g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p[0], Y(p[1]))); g.stroke();
+    // Everything outside the in and out points is dimmed. What not every recording covers is also hatched: it can't be compared.
+    const dim = (t0, t1, hatch) => { const x0 = Math.max(0, X(t0)), x1 = Math.min(w, X(t1)); if (x1 - x0 < 0.5) return; if (!hatch) { g.fillStyle = 'rgba(18,18,18,0.72)'; g.fillRect(x0, 0, x1 - x0, h); return; }
+      g.save(); g.beginPath(); g.rect(x0, 0, x1 - x0, h); g.clip(); g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 1; g.beginPath(); for (let x = x0 - h; x < x1; x += 9) { g.moveTo(x, h); g.lineTo(x + h, 0); } g.stroke(); g.restore(); };
+    dim(from, result.from); dim(result.to, to); dim(from, result.limits[0], true); dim(result.limits[1], to, true);
+    g.fillStyle = MARK; for (const t of [result.from, result.to]) g.fillRect(Math.min(w - 2, Math.max(0, Math.round(X(t)) - 1)), 0, 2, h);
     if (hover !== null) { g.fillStyle = '#a6a6a6'; g.fillRect(Math.round(X(hover)), 0, 1, h); }
     g.fillStyle = '#efefef'; g.fillRect(Math.round(X(cursor)) - 1, 0, 2, h);
   }
@@ -267,8 +304,12 @@ function paint(s) {
   c.width = m.bitmap.width; c.height = m.bitmap.height; g.drawImage(m.bitmap, 0, 0);
   if ($('heat').checked && m.map) for (let i = 0; i < 1200; i++) { const v = m.map[i] / 255; if (v < 0.04) continue; g.fillStyle = `rgba(255,60,60,${0.15 + v * 0.55})`; const x = i % 40, y = Math.floor(i / 40); g.fillRect(x * c.width / 40, y * c.height / 30, c.width / 40, c.height / 30); }
 }
+// Recorders store the same analog picture as 4:3, 5:4 or stretched to widescreen, so the file's own shape means nothing.
+const setShape = v => { $('shape').value = v; $('views').style.setProperty('--shape', v); };
+$('shape').onchange = e => { setShape(e.target.value); try { localStorage.shape = e.target.value; } catch {} };
+setShape((() => { try { return localStorage.shape === '16 / 9' ? '16 / 9' : '4 / 3'; } catch { return '4 / 3'; } })());
 $('heat').onchange = () => result.list.forEach(paint);
-const step = d => { cursor = Math.min(result.to, Math.max(result.from, cursor + d / Math.max(...result.list.map(s => s.info.fps)))); show(); };
+const step = d => { cursor = inView(cursor + d / Math.max(...result.list.map(s => s.info.fps))); show(); };
 $('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
 function jumpGap() { const { st } = result; let best = -1, at = 0; for (let i = 0; i < st.times.length; i++) { let a = -1, b = 101; for (const r of st.rows) if (!isNaN(r[i])) { a = Math.max(a, r[i]); b = Math.min(b, r[i]); } const v = st.rows.length > 1 ? a - b : 100 - b; if (v > best) { best = v; at = st.times[i]; } } cursor = at; show(); }
 $('gap').onclick = jumpGap;
@@ -287,3 +328,6 @@ async function save(name, rows) {
 $('csv1').onclick = () => save('comparison-summary.csv', [['Source', 'Integrity %', 'Median %', 'Worst 5% of frames %', 'Moments won %', 'Intact frames %', 'Broken frames %', 'Signal lost %', 'Longest breakup s', 'Detail', ...TYPES.map(t => LABEL[t] + ' %'), 'Frames', 'Offset s', 'Clock rate', 'Fine detail vs reference', 'Compared from s', 'Compared to s'],
   ...ranked().map((s, i) => [s, result.st.per[i]]).filter(x => x[1]).map(([s, p]) => [s.name, ...[p.mean, p.median, p.worst].map(v => v.toFixed(2)), result.synced ? p.wins.toFixed(2) : '', ...[p.intact, p.broken, p.lost, p.longest, p.detail, ...p.parts].map(v => v.toFixed(2)), p.frames, s.offset.toFixed(3), s.rate.toFixed(5), s.look && s.look.detail ? s.look.detail.toFixed(3) : '', result.from.toFixed(2), result.to.toFixed(2)]), ...result.list.filter(s => !isRanked(s)).map(s => [s.name, 'Not ranked: could not be lined up'])]);
 $('csv2').onclick = () => { const { st } = result, list = ranked(); save('comparison-frames.csv', [['Time s', ...list.map(s => s.name + ' integrity %')], ...Array.from(st.times, (t, i) => [t.toFixed(3), ...st.rows.map(r => isNaN(r[i]) ? '' : r[i].toFixed(2))])]); };
+
+// The desktop app knows its own version; opened in a browser there is none to show.
+if (window.__TAURI__) window.__TAURI__.app.getVersion().then(v => { $('version').textContent = 'v' + v; }).catch(() => {});

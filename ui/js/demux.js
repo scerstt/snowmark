@@ -158,9 +158,25 @@ function DemuxFactory() {
   }
 
   // ---- AVI ------------------------------------------------------------------
+  const MJPEG = /mjpg|jpeg|dmb1|ijpg/i;
   async function avi(r) {
-    let stream = -1, rate = 30, fourcc = '', width = 0, height = 0; const samples = []; let slots = 0;
-    async function walk(off, end) {
+    let stream = -1, rate = 30, fourcc = '', width = 0, height = 0; let samples = [], slots = 0, movi = -1, index = null;
+    // Some DVRs pad every frame to a sector boundary without saying so, and damaged files can hold junk between chunks.
+    async function resync(off, end) {
+      while (off + 8 <= end) {
+        const u = (await r.get(off, Math.min(1 << 16, end - off))).slice(); if (u.length < 8) break;
+        for (let i = 0; i + 8 <= u.length; i++) {
+          if (u[i] !== 0x30 || u[i + 1] < 0x30 || u[i + 1] > 0x39 || !/^\d\dd[cb]$/.test(cc(u, i)) || +cc(u, i).slice(0, 2) !== stream) continue;
+          const at = off + i, size = view(u).getUint32(i + 4, true); if (!size || at + 8 + size > end) continue;
+          // The junk can include old chunk headers, so check that a whole JPEG really follows.
+          if (MJPEG.test(fourcc)) { const a = (await r.get(at + 8, 2)).slice(), z = (await r.get(at + 8 + size - 16, 16)).slice(); if (a[0] !== 0xff || a[1] !== 0xd8 || !z.some((x, k) => x === 0xff && z[k + 1] === 0xd9)) continue; }
+          return at;
+        }
+        off += u.length - 7;
+      }
+      return end;
+    }
+    async function walk(off, end, inMovi) {
       while (off + 8 <= end) {
         const h = await r.get(off, 12); if (h.length < 8) return;
         const id = cc(h, 0), size = view(h).getUint32(4, true); let stop = off + 8 + size;
@@ -168,9 +184,11 @@ function DemuxFactory() {
           const type = h.length >= 12 ? cc(h, 8) : '';
           if (type === 'strl') await strl(off + 12, stop);
           // Size 0 means the DVR died before writing it: everything up to the end is footage.
-          else if (['AVI ', 'AVIX', 'hdrl', 'movi', 'rec '].includes(type)) { if (size <= 4) stop = end; await walk(off + 12, Math.min(stop, end)); }
+          else if (['AVI ', 'AVIX', 'hdrl', 'movi', 'rec '].includes(type)) { if (size <= 4) stop = end; if (type === 'movi' && movi < 0) movi = off + 8; await walk(off + 12, Math.min(stop, end), type === 'movi' || type === 'rec '); }
         } else if (/^\d\d[a-z]{2}$/i.test(id)) {
           if (+id.slice(0, 2) === stream && /d[cb]/i.test(id.slice(2))) { if (size && stop <= r.size) samples.push({ off: off + 8, size, pts: Math.round(slots / rate * 1e6), key: false }); slots++; }
+        } else if (id === 'idx1') { if (!index) index = { off: off + 8, size }; if (inMovi) return; // the footage list was never closed
+        } else if (inMovi && !/^(JUNK|ix\d\d)$/.test(id)) { off = await resync(Math.max(0, off - 1), end); continue;
         } else if (!/^[\x20-\x7e]{4}$/.test(id)) return; // damaged tail
         off = stop + (size & 1);
       }
@@ -185,10 +203,26 @@ function DemuxFactory() {
         const size = v.getUint32(4, true); off += 8 + size + (size & 1);
       }
     }
+    // The file's own index. It also lists a held frame again for each moment it stayed on screen, which keeps the timing right.
+    async function fromIndex() {
+      const u = (await r.get(index.off, index.size)).slice(), v = view(u), rows = [];
+      for (let i = 0; i + 16 <= u.length; i += 16) if (/^\d\dd[cb]$/i.test(cc(u, i)) && +cc(u, i).slice(0, 2) === stream) rows.push({ id: cc(u, i), off: v.getUint32(i + 8, true), size: v.getUint32(i + 12, true) });
+      if (rows.length <= slots) return; // the walk found everything
+      const real = rows.filter(x => x.size), check = Array.from({ length: Math.min(40, real.length) }, (_, i, a) => real[Math.floor(i * real.length / 40 * (real.length < 40 ? 40 / real.length : 1))]);
+      for (const base of [movi, 0]) { // offsets count from the footage list, or from the start of the file
+        let good = check.length > 0;
+        for (const x of check) { const h = await r.get(base + x.off, 8); if (h.length < 8 || cc(h, 0) !== x.id || view(h).getUint32(4, true) !== x.size) { good = false; break; } }
+        if (!good) continue;
+        let last = -1; samples = []; slots = rows.length;
+        rows.forEach((x, i) => { const off = base + x.off + 8; if (x.size && off !== last && off + x.size <= r.size) samples.push({ off, size: x.size, pts: Math.round(i / rate * 1e6), key: false }); if (x.size) last = off; });
+        return;
+      }
+    }
     await walk(0, r.size);
+    if (index && stream >= 0) await fromIndex();
     if (stream < 0) throw new Unsupported('No video stream in this AVI.');
     const base = { width, height, samples, container: 'AVI' };
-    if (/mjpg|jpeg|dmb1|ijpg/i.test(fourcc)) { for (const s of samples) s.key = true; return { ...base, kind: 'mjpeg', codec: 'MJPEG' }; }
+    if (MJPEG.test(fourcc)) { for (const s of samples) s.key = true; return { ...base, kind: 'mjpeg', codec: 'MJPEG' }; }
     const hevc = /hevc|h265|hvc1|hev1/i.test(fourcc);
     if (!hevc && !/h264|x264|avc1/i.test(fourcc)) throw new Unsupported(`This AVI uses the "${fourcc}" codec, which can't be decoded here.`);
     return annexb(base, hevc, async s => (await r.get(s.off, s.size)).slice());

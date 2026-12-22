@@ -22,6 +22,15 @@ function avi(chunks, fourcc, w, h, unfinished) {
   if (unfinished) { movi[0].set(le(0), 4); riff[0].set(le(0), 4); } // header never updated, as after a power cut
   return riff;
 }
+// Like some real DVRs: every chunk starts on a 512-byte boundary with junk in between, and held frames are only in the index.
+function paddedAvi(chunks, w, h, withIndex) {
+  const plain = cat(avi([], 'MJPG', w, h)), at = plain.length - 12, parts = [plain.slice(0, at)], idx = []; let pos = at;
+  const put = u => { parts.push(u); pos += u.length; }, junk = n => Uint8Array.from({ length: n }, (_, i) => 33 + (i * 37 + pos) % 90);
+  put(Uint8Array.from([...str('JUNK'), ...le(1024 - at - 20)])); put(new Uint8Array(1024 - at - 20)); const list = Uint8Array.from([...str('LIST'), 0, 0, 0, 0, ...str('movi')]), movi = pos + 8; put(list);
+  chunks.forEach((d, i) => { if (withIndex && i % 10 === 5) { idx.push(idx[idx.length - 1]); return; } idx.push([pos - movi, d.length]); put(Uint8Array.from([...str('00dc'), ...le(d.length)])); put(d); put(junk(-pos & 511)); });
+  list.set(le(pos - movi), 4); if (withIndex) put(Uint8Array.from([...str('idx1'), ...le(idx.length * 16), ...idx.flatMap(([o, n]) => [...str('00dc'), ...le(16), ...le(o), ...le(n)])]));
+  parts[0].set(le(pos - 8), 4); return parts;
+}
 function mkv(chunks, codec, groups) {
   const id = n => be(n, n > 0xffffff ? 4 : n > 0xffff ? 3 : n > 0xff ? 2 : 1), len = n => [0x10 | n >>> 24, ...be(n, 3)];
   const box = (n, ...d) => { const body = cat(d); return cat([[...id(n), ...len(body.length)], body]); };
@@ -60,7 +69,7 @@ export async function run() {
   const [enc, avc, vp9, jpgs, jpgsWide] = await Promise.all([encode(frames, 'avc1.42001f', { avc: { format: 'annexb' } }), encode(frames, 'avc1.42001f'), encode(frames, 'vp09.00.31.08'), Promise.all(frames.map(c => jpg(c))), Promise.all(wide.map(c => jpg(c)))]);
   const bad = enc.map(c => c.d.slice()); for (let i = 40; i < 50; i++) bad[i].fill(0xA5, 5);
   const files = {
-    'mjpeg.avi': avi(jpgs, 'MJPG', W, H), 'mjpeg-unfinished.avi': avi(jpgs, 'MJPG', W, H, true), 'pillarbox.avi': avi(jpgsWide, 'MJPG', 1280, 720), 'h264.avi': avi(enc.map(c => c.d), 'H264', W, H),
+    'mjpeg.avi': avi(jpgs, 'MJPG', W, H), 'mjpeg-unfinished.avi': avi(jpgs, 'MJPG', W, H, true), 'padded-index.avi': paddedAvi(jpgs, W, H, true), 'padded.avi': paddedAvi(jpgs, W, H, false), 'pillarbox.avi': avi(jpgsWide, 'MJPG', 1280, 720), 'h264.avi': avi(enc.map(c => c.d), 'H264', W, H),
     'damaged.avi': avi(bad, 'H264', W, H), 'h264.ts': ts(enc), 'h264.mkv': mkv(avc, 'V_MPEG4/ISO/AVC', true), 'vp9.webm': mkv(vp9, 'V_VP9', false), 'recorded.webm': webm, 'junk.mp4': [new Uint8Array(5000).fill(65)], 'xvid.avi': avi([new Uint8Array(100)], 'XVID', W, H),
   };
   if (mp4) files['fragmented.mp4'] = mp4;

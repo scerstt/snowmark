@@ -15,7 +15,7 @@ The same interface also runs without installing anything: open `ui/index.html` i
 1. Add a recording for each receiver, goggle or antenna, and name it. There is no limit on the number of sources.
 2. Leave **Same flight, recorded at the same time** ticked. The recordings are lined up automatically, and you can correct any offset by hand. Untick it only to score separate flights individually.
 
-   Recordings can start at different times and have different lengths. Only the part they all cover is scored, and the results say how long that is, what went unused and whether one short clip is holding the rest back. A recording that can't be lined up is left out of the ranking until you set its offset.
+   Recordings can start at different times and have different lengths. Only the part they all cover is scored, and the results say how long that is, what went unused and whether one short clip is holding the rest back. Drag the **In** and **Out** markers on the results page to compare a shorter part. A recording that can't be lined up is left out of the ranking until you set its offset.
 3. Press **Run comparison**. A results dashboard opens when scoring finishes: the winner and key figures first, then frame quality, damage types, integrity over time, the frames side by side and a short report on each source.
 
 **Load demo flight** adds three simulated receivers if you want to see it work first.
@@ -37,7 +37,7 @@ Grass and static both look busy. The difference is that grass moves smoothly fro
 ### What keeps the comparison fair
 
 - **One shared clock.** At each moment, every source is judged by the frame it was showing right then. A recorder that drops frames during breakup gets no credit for it.
-- **Clock drift.** If two recorders run at slightly different speeds, that's measured and corrected.
+- **Clock drift and pauses.** Recorders run at slightly different speeds, and some stop for a moment when the signal drops out. Both are measured and corrected, so the pictures stay in step, and the time a recorder skipped counts as lost picture.
 - **Sharpness and contrast.** A soft or flat picture hides static, and sharpening exaggerates it. Every source is judged as if it showed fine detail as strongly as the recording used as the time reference (normally the first one). In tests, this left heavy blur up to about 8 points too generous, so the dashboard also says when a source is noticeably softer.
 
 ### What it doesn't measure

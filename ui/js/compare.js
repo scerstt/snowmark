@@ -2,6 +2,8 @@
 function CompareFactory() {
   const TH = 108;
   // Coarse picture signature on a regular time grid; subtracting the clip's average removes OSD and vignetting.
+  const GAP = 0.25; // a hole in the recording longer than this means the picture was missing
+
   function signature(r, hz) {
     const end = r.t[r.t.length - 1], n = Math.max(1, Math.floor(end * hz) + 1), s = new Float32Array(n * TH), mean = new Float32Array(TH);
     let k = 0, used = 0; const live = new Uint8Array(n);
@@ -39,23 +41,69 @@ function CompareFactory() {
     for (const s of all.slice(0, 4)) for (let l = Math.round((s.lag - 1) / hz * F); l <= Math.round((s.lag + 1) / hz * F); l++) { if (tried.has(l)) continue; tried.add(l); const x = lagScore(fa, fb, l, every); if (x.c > best.c) best = { c: x.c, lag: l }; }
     const rival = all.find(x => Math.abs(x.lag / hz - best.lag / F) > 1.5);
     const ok = best.c > 0.45 && (!rival || best.c - rival.c > 0.08);
-    return { offset: best.lag / F, rate: 1, c: best.c, ok, ...(ok ? drift(fa, fb, best.lag, F) : {}) };
+    return { offset: best.lag / F, rate: 1, c: best.c, ok, ...(ok ? follow(ref, other, best.lag / F) : {}) };
   }
 
-  // Finds the best offset separately in several stretches of the flight. If those offsets slide steadily, the clocks differ.
-  function drift(a, b, lag, F) {
-    const lo = Math.max(0, -lag), hi = Math.min(a.n, b.n - lag), len = Math.min(15 * F, Math.floor((hi - lo) / 4)); if (len < 3 * F) return {};
-    const count = Math.min(10, Math.floor((hi - lo) / len)), pts = [];
-    for (let k = 0; k < count; k++) {
-      const from = Math.round(lo + k * (hi - lo - len) / (count - 1)); let best = { c: -1 };
-      for (let l = lag - F; l <= lag + F; l++) { const x = lagScore(a, b, l, 3, from, from + len); if (x.n > len * 0.4 && x.c > best.c) best = { c: x.c, l }; }
-      if (best.c > 0.6) pts.push([(from + len / 2) / F, best.l / F]);
+  const med = v => v.slice().sort((p, q) => p - q)[v.length >> 1];
+  /* Follows the offset through the flight. Two things move it: clocks running at different speeds slide it steadily, and a
+   * recorder that stops for a moment (many do when the signal drops out) makes it jump. The best path through "how well does
+   * each second match at each offset" is found first, then described as one clock rate plus a few steps. */
+  function follow(ref, other, start) {
+    const F = 20, R = 8 * F, L = 2 * R + 1, a = signature(ref, F), b = signature(other, F), base = Math.round(start * F) - R, W = Math.floor(a.n / F); if (W < 6) return {};
+    const fit = new Float32Array(W * L), live = new Uint8Array(W * L), from = new Int16Array(W * L), JUMP = 3, SLIDE = 0.1;
+    for (let w = 0; w < W; w++) for (let l = 0; l < L; l++) { const x = lagScore(a, b, base + l, 1, w * F, w * F + F); live[w * L + l] = x.n; fit[w * L + l] = x.n ? x.c * x.n / F : 0; }
+    let best = fit.slice(0, L);
+    for (let w = 1; w < W; w++) {
+      const next = new Float32Array(L); let top = 0; for (let l = 1; l < L; l++) if (best[l] > best[top]) top = l;
+      for (let l = 0; l < L; l++) {
+        let v = best[l], p = l; for (let d = -2; d <= 2; d++) { const q = l + d; if (d && q >= 0 && q < L && best[q] - SLIDE * Math.abs(d) > v) { v = best[q] - SLIDE * Math.abs(d); p = q; } }
+        if (best[top] - JUMP > v) { v = best[top] - JUMP; p = top; } next[l] = v + fit[w * L + l]; from[w * L + l] = p;
+      }
+      best = next;
     }
-    if (pts.length < 4) return {};
-    const med = v => v.sort((p, q) => p - q)[v.length >> 1], slopes = []; pts.forEach((p, i) => pts.slice(i + 1).forEach(q => slopes.push((q[1] - p[1]) / (q[0] - p[0]))));
-    const m = med(slopes), o = med(pts.map(p => p[1] - m * p[0])), spread = med(pts.map(p => Math.abs(p[1] - m * p[0] - o)));
-    // Ignore slides too small to matter or too ragged to be a clock.
-    return Math.abs(m) * (hi - lo) / F > 0.05 && Math.abs(m) < 0.02 && spread < 0.03 ? { offset: o, rate: 1 + m } : {};
+    const path = new Int16Array(W); path[W - 1] = best.indexOf(Math.max(...best)); for (let w = W - 1; w > 0; w--) path[w - 1] = from[w * L + path[w]];
+    const pts = []; // [time, offset], with the offset refined between grid steps
+    for (let w = 0; w < W; w++) {
+      const l = path[w], k = w * L + l; if (live[k] < F * 0.4 || fit[k] * F / live[k] < 0.6) continue;
+      const near = d => { let v = 0; for (let q = Math.max(0, w - 1); q <= Math.min(W - 1, w + 1); q++) if (Math.abs(path[q] - l) <= 2) v += fit[q * L + l + d]; return v; };
+      let fine = 0; if (l > 0 && l < L - 1) { const p = near(-1), q = near(0), r = near(1), bend = p - 2 * q + r; if (bend < 0) fine = Math.max(-1, Math.min(1, (p - r) / (2 * bend))); }
+      pts.push([w + 0.5, (base + l + fine) / F]);
+    }
+    if (pts.length < 5) return {};
+    const slope = (p, least, most) => { const v = []; for (let x = 0; x < p.length; x++) for (let y = x + 1; y < p.length; y++) { const d = p[y][0] - p[x][0]; const c = p[y][1] - p[x][1]; if (d >= least && d <= most && Math.abs(c) < 0.02 * d + 0.05) v.push(c / d); /* anything faster is a jump, not a clock */ } return v.length ? med(v) : 0; };
+    const STEP = 0.12, split = m => {
+      const segs = []; let cur = [];
+      pts.forEach((p, x) => {
+        const r = q => q[1] - m * q[0];
+        if (cur.length) { const here = med(cur.slice(-7).map(r)); if (Math.abs(r(p) - here) > STEP && Math.abs(med(pts.slice(x, x + 3).map(r)) - here) > STEP) { segs.push(cur); cur = []; } }
+        cur.push(p);
+      });
+      segs.push(cur); const out = [];
+      for (const s of segs) { if (s.length < 3) continue; const o = med(s.map(p => p[1] - m * p[0])), last = out[out.length - 1]; if (last && Math.abs(last.o - o) < STEP) { last.p.push(...s); last.o = med(last.p.map(p => p[1] - m * p[0])); } else out.push({ p: s.slice(), o }); }
+      return out;
+    };
+    let m = slope(pts, 4, 20), segs = split(m); if (!segs.length) return {};
+    const long = segs.reduce((x, y) => y.p.length > x.p.length ? y : x).p, width = long[long.length - 1][0] - long[0][0];
+    if (width > 8) m = slope(long, width * 0.4, width);
+    // Ignore a slide too small to matter, or too fast to be a clock.
+    if (Math.abs(m) * (pts[pts.length - 1][0] - pts[0][0]) < 0.05 || Math.abs(m) > 0.02) m = 0;
+    segs = split(m); if (!segs.length) return {};
+    if (segs.length === 1) return m ? { offset: segs[0].o, rate: 1 + m } : {};
+    const steps = segs.map((s, k) => {
+      if (!k) return { at: -Infinity, offset: s.o, gap: 0 };
+      const t1 = segs[k - 1].p[segs[k - 1].p.length - 1][0], t2 = s.p[0][0], gap = Math.max(0, segs[k - 1].o - s.o); // the offset fell: this recorder skipped that much
+      return { at: Math.max(t1, (t1 + t2 - gap) / 2), offset: s.o, gap };
+    });
+    return { offset: steps[0].offset, rate: 1 + m, steps };
+  }
+
+  /* A source's own time for a moment on the reference's clock, and the other way round. */
+  const stepAt = (s, t) => { let k = 0; while (k + 1 < s.steps.length && s.steps[k + 1].at <= t) k++; return s.steps[k]; };
+  const toOwn = (s, t) => t * s.rate + (s.steps ? stepAt(s, t).offset : s.offset);
+  const skipped = (s, t) => { if (!s.steps) return false; const p = stepAt(s, t); return p.gap > 0 && t < p.at + p.gap; };
+  function toRef(s, u) {
+    if (!s.steps) return (u - s.offset) / s.rate;
+    for (let k = 0; k < s.steps.length; k++) { const end = k + 1 < s.steps.length ? s.steps[k + 1].at : Infinity, t = (u - s.steps[k].offset) / s.rate; if (t < end) return Math.max(t, s.steps[k].at + s.steps[k].gap); }
   }
 
   /* How strongly `s` renders the picture compared with `ref`. Static is measured in the same fine band as detail, so
@@ -64,7 +112,7 @@ function CompareFactory() {
   function rendering(ref, s) {
     let a = 0, b = 0, n = 0; const end = ref.r.t[ref.r.t.length - 1];
     for (let t = 0; t <= end; t += 0.1) {
-      const u = t * s.rate + s.offset; if (u < 0 || u > s.r.t[s.r.t.length - 1]) continue;
+      const u = toOwn(s, t); if (u < 0 || u > s.r.t[s.r.t.length - 1]) continue;
       const i = nearest(ref.r.t, t), k = nearest(s.r.t, u); if (ref.r.score[i] < 90 || s.r.score[k] < 90) continue;
       a += ref.r.detail[i]; b += s.r.detail[k]; n++;
     }
@@ -77,7 +125,7 @@ function CompareFactory() {
   function contrast(ref, s) {
     const out = [], end = ref.r.t[ref.r.t.length - 1], spread = (r, k) => { let m = 0, v = 0; for (let j = 0; j < TH; j++) m += r.thumbs[k * TH + j] / TH; for (let j = 0; j < TH; j++) v += (r.thumbs[k * TH + j] - m) ** 2; return Math.sqrt(v / TH); };
     for (let t = 0; t <= end; t += 0.2) {
-      const u = t * s.rate + s.offset; if (u < 0 || u > s.r.t[s.r.t.length - 1]) continue;
+      const u = toOwn(s, t); if (u < 0 || u > s.r.t[s.r.t.length - 1]) continue;
       const i = nearest(ref.r.t, t), k = nearest(s.r.t, u); if (ref.r.score[i] < 80 || s.r.score[k] < 80) continue;
       const a = spread(ref.r, i), b = spread(s.r, k); if (a > 8 && b > 4) out.push(b / a);
     }
@@ -85,8 +133,6 @@ function CompareFactory() {
   }
 
   const nearest = (t, x) => { let a = 0, b = t.length - 1; while (a < b) { const m = (a + b) >> 1; if (t[m] < x) a = m + 1; else b = m; } return a && x - t[a - 1] <= t[a] - x ? a - 1 : a; };
-
-  const GAP = 0.25; // a hole in the recording longer than this means the picture was missing
 
   /* sources: [{r, offset, rate}], from/to on the reference clock.
    * Everything is measured on one shared clock: at each moment, every source is judged by the frame it was showing then.
@@ -97,7 +143,7 @@ function CompareFactory() {
     const wins = sources.map(() => 0); let ties = 0;
     const shown = sources.map(s => { // index of the frame on screen: -1 outside the recording, -2 in a hole
       const o = new Int32Array(n).fill(-1), T = s.r.t, end = T[T.length - 1] + step;
-      for (let i = 0; i < n; i++) { const t = times[i] * s.rate + s.offset; if (t < -step || t > end) continue; const k = nearest(T, t), next = t >= T[k] ? k + 1 : k; o[i] = gapIsLoss && next > 0 && next < T.length && T[next] - T[next - 1] > GAP && t - T[next - 1] > step ? -2 : k; }
+      for (let i = 0; i < n; i++) { const t = toOwn(s, times[i]); if (t < -step || t > end) continue; if (gapIsLoss && skipped(s, times[i])) { o[i] = -2; continue; } const k = nearest(T, t), next = t >= T[k] ? k + 1 : k; o[i] = gapIsLoss && next > 0 && next < T.length && T[next] - T[next - 1] > GAP && t - T[next - 1] > step ? -2 : k; }
       return o;
     });
     const rows = sources.map((s, k) => Float32Array.from(shown[k], f => f === -1 ? NaN : f === -2 ? 0 : s.r.score[f]));
@@ -136,6 +182,12 @@ function CompareFactory() {
       if (!best || matched > best.matched) best = { ref, syncs, matched };
       if (best.matched * 2 >= n - 1) break;
     }
+    // Time the reference itself skipped can't be shown on its clock. If it skipped some, use the recording that shows that best.
+    const lost = f => f.syncs.map(s => s && s.ok && s.steps ? s.steps.reduce((a, p, k) => a + (k ? Math.max(0, p.offset - s.steps[k - 1].offset) : 0), 0) : 0), now = lost(best), most = Math.max(...now);
+    if (most > GAP) {
+      const ref = now.indexOf(most), syncs = results.map((r, i) => i === ref ? null : align(results[ref], r)), next = { ref, syncs, matched: syncs.filter(s => s && s.ok).length };
+      if (next.matched >= best.matched && Math.max(...lost(next)) < most) best = next;
+    }
     return best;
   }
 
@@ -153,6 +205,6 @@ function CompareFactory() {
     }
     return { ...all, limit };
   }
-  return { align, lineUp, coverage, rendering, stats, nearest, GAP };
+  return { toOwn, toRef, skipped, align, lineUp, coverage, rendering, stats, nearest, GAP };
 }
 if (typeof module !== 'undefined') module.exports = CompareFactory;

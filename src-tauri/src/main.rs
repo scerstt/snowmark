@@ -1,6 +1,7 @@
 // No console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 /// Asks where to save an export and writes it. Returns false if the person cancelled.
@@ -18,6 +19,12 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![save_csv])
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&format!("Snowmark {}", app.package_info().version))?;
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("could not start Snowmark");
 }

@@ -1,15 +1,15 @@
 // node test/fairness.js [case]: ways a source could win without having the better picture. All use the same flight.
 const E = require('./engines.js'), S = require('../ui/js/sim.js')(), C = require('../ui/js/compare.js')(), W = 320, H = 240;
 const noisy = t => t >= 8 && t < 12;
-function record({ rate = 1, drop = false, contrast = 1, bad = 60, secs = 20, soft = false, from = 0, other = false }) {
+function record({ rate = 1, drop = false, contrast = 1, bad = 60, secs = 20, soft = false, from = 0, other = false, pause = null }) {
   const s = E.rust();
   for (let i = 0; i < secs * 30; i++) {
-    const t = i / 30; if (drop && noisy(t)) continue;
+    const t = i / 30; if (drop && noisy(t)) continue; if (pause && t >= pause[0] && t < pause[0] + pause[1]) continue;
     let img = S.corrupt(S.scene((t + from) * rate, W, H), W, H, noisy(t) ? { snow: bad } : { snow: 3 }, i);
     if (contrast !== 1) for (let p = 0; p < img.length; p++) if ((p & 3) !== 3) img[p] = 128 + (img[p] - 128) * contrast;
     if (soft) img = blur(img);
     if (other) mirror(img);
-    s.push(img, W, H, t);
+    s.push(img, W, H, pause && t >= pause[0] ? t - pause[1] : t);
   }
   return { s, r: s.finish(), offset: 0, rate: 1 };
 }
@@ -35,6 +35,16 @@ const cases = {
     const s = (from, to) => ({ from, to }), say = (...a) => { const c = C.coverage(a); return c.limit ? c.limit.who.slice().sort().join('+') + ':' + c.limit.length : 'none'; };
     const got = [say(s(0, 300), s(5, 300), s(100, 120)), say(s(0, 300), s(100, 120), s(5, 300), s(101, 121)), say(s(0, 300), s(1, 299), s(2, 301)), say(s(0, 300), s(0, 20)), say(s(0, 100), s(0, 100), s(200, 300))];
     return [got.join(' ') === '2:295 1+3:295 none none 2:100', got.join(', ')];
+  },
+  'a paused recorder is brought back into step'() {
+    // The second recorder stops for 1.5 s during the breakup and carries on as if nothing happened. Try it both ways round.
+    const full = record({}).r, cut = record({ pause: [9, 1.5] }).r, out = [];
+    for (const list of [[full, cut], [cut, full]]) {
+      const fit = C.lineUp(list), whole = list.indexOf(full), s = { r: cut, ...fit.syncs[1 - whole] }; if (fit.ref !== whole || !s.steps) return [false, `reference ${fit.ref}, want ${whole}, ${JSON.stringify(s.steps)}`];
+      const err = Math.max(...[2, 6, 14, 18].map(t => Math.abs(C.toOwn(s, t) - (t < 9 ? t : t - 1.5)))), p = C.stats([{ r: full, offset: 0, rate: 1 }, s], true, 0, 20).per;
+      out.push([err, p[1].missing, p[1].mean - p[0].mean]);
+    }
+    return [out.every(([e, m, d]) => e < 0.05 && near(m, 1.5, 0.1) && d < 1), out.map(([e, m, d]) => `out by ${(e * 1000).toFixed(0)} ms, ${m.toFixed(2)} s missing, score ${d.toFixed(1)}`).join(' / ')];
   },
   'no drift is invented'() { const a = record({}), al = C.align(a.r, record({ bad: 90 }).r); return [al.ok && al.rate === 1 && Math.abs(al.offset) < 0.02, `rate ${al.rate}, offset ${al.offset.toFixed(3)}`]; },
 };

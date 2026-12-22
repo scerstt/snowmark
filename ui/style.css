@@ -13,6 +13,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "Sego
 main { max-width: 1240px; margin: 0 auto; padding: 32px 24px 80px; }
 h1, h2, h3 { font-family: var(--din); font-weight: 600; margin: 0; line-height: 1.2; text-wrap: balance; }
 h1 { font-size: 34px; } h2 { font-size: 21px; } h3 { font-size: 18px; }
+#version { font-size: 16px; font-weight: 400; color: var(--ink2); }
 header .tag { font-family: var(--din); font-size: 18px; color: var(--ink); margin: 4px 0 0; }
 header p:not(.tag) { max-width: 68ch; color: var(--ink2); margin: 8px 0 28px; }
 .hint, #sub, #status { color: var(--ink2); margin: 4px 0 12px; max-width: 80ch; }
@@ -27,8 +28,9 @@ button.quiet { background: none; border-color: var(--line); }
 button.primary { background: #2370cd; border-color: #2370cd; color: #fff; font-weight: 600; padding: 9px 22px; }
 button.primary:hover:not(:disabled) { background: #257de0; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-input[type=text], input[type=number] { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; }
+input[type=text], input[type=number], select { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; }
 input[type=number] { width: 84px; font-variant-numeric: tabular-nums; }
+select { color: var(--ink); font: inherit; }
 input[type=checkbox] { accent-color: var(--blue); width: 16px; height: 16px; margin: 0; }
 label { display: inline-flex; gap: 8px; align-items: center; }
 
@@ -76,11 +78,11 @@ tr.top td:first-child { font-weight: 600; }
 .strip .sync input { width: 78px; padding: 2px 6px; }
 .strip .sync .bad { color: var(--warn); }
 .strip canvas { width: 100%; height: 74px; display: block; background: var(--surface); border-radius: 4px; cursor: crosshair; }
-#views { display: grid; align-items: end; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 10px; }
+#views { display: grid; align-items: start; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 10px; }
 .view .top, .report .top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 .view .top b { overflow-wrap: anywhere; font-weight: 600; }
 .view .top span, .report .top span { font-family: var(--din); font-size: 20px; }
-.view canvas { width: 100%; display: block; background: #000; border-radius: 4px; margin: 4px 0; }
+.view canvas { width: 100%; aspect-ratio: var(--shape, 4 / 3); display: block; background: #000; border-radius: 4px; margin: 4px 0; }
 .view small { display: block; min-height: 40px; color: var(--ink2); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--ink2); margin-bottom: 12px; }
 .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
@@ -107,3 +109,10 @@ tr.top td:first-child { font-weight: 600; }
 #fair .ok b { color: #0aac23; } #fair .warn b { color: var(--warn); } #fair .warn span { color: var(--ink); }
 
 .strip.out canvas { opacity: 0.35; } #table tr.out td { color: var(--ink2); text-align: left; }
+
+.strip .name { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; } .strip .name b { font-family: var(--din); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.marks { margin-top: 14px; } .marks .name { color: var(--ink2); font-size: 13px; font-weight: 400; }
+.marks .track { position: relative; height: 26px; } .marks .track > i { position: absolute; bottom: 0; height: 3px; background: #ffc53d; }
+.mark { position: absolute; bottom: 0; height: 24px; min-width: 34px; padding: 0 7px; box-sizing: border-box; background: #ffc53d; color: #121212; font-size: 13px; font-weight: 600; line-height: 24px; text-align: center; cursor: ew-resize; touch-action: none; user-select: none; }
+.mark.in { border-radius: 4px 4px 4px 0; } .mark.out { transform: translateX(-100%); border-radius: 4px 4px 0 4px; }
+.mark:focus-visible { outline-offset: 1px; z-index: 1; }

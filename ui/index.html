@@ -10,7 +10,7 @@
 <body>
 <main>
   <header>
-    <h1>Snowmark</h1>
+    <h1>Snowmark <span id="version"></span></h1>
     <p class="tag">How clean is your analog?</p>
     <p>Finds which analog source holds the most complete picture, by scoring every frame for static, streaks, tearing, colour noise and lost signal. Footage stays on this computer.</p>
   </header>
@@ -66,11 +66,11 @@
     <div class="bar"><h3>Integrity over time</h3>
       <div class="range"><label>From <input id="from" type="number" min="0" step="0.5"> s</label><label>to <input id="to" type="number" min="0" step="0.5"> s</label><button id="all" class="quiet">Whole recording</button></div>
     </div>
-    <p class="hint">Click a strip to see that moment below. The band shows the best and worst frame at each point; red marks a lost or frozen picture. Changing the range updates the whole dashboard.</p>
+    <p class="hint">Click a strip to see that moment below. The band shows the best and worst frame at each point; red marks a lost or frozen picture. Drag the <b>In</b> and <b>Out</b> markers to choose what's compared, and every number on this page follows. Hatched parts can't be used, because not every recording covers them.</p>
     <div id="strips"></div>
 
     <div class="bar" id="framesBar"><h3 id="moment"></h3>
-      <div class="actions"><label><input type="checkbox" id="heat"> <span>Show damage</span></label><button id="gap" class="quiet">Biggest difference</button><button id="prev" class="quiet" aria-label="Previous frame">◀ Frame</button><button id="next" class="quiet" aria-label="Next frame">Frame ▶</button></div>
+      <div class="actions"><label title="Recorders often stretch analog video, so every picture is shown in the camera's shape">Camera shape <select id="shape"><option value="4 / 3">4:3</option><option value="16 / 9">16:9</option></select></label><label><input type="checkbox" id="heat"> <span>Show damage</span></label><button id="gap" class="quiet">Biggest difference</button><button id="prev" class="quiet" aria-label="Previous frame">◀ Frame</button><button id="next" class="quiet" aria-label="Next frame">Frame ▶</button></div>
     </div>
     <div id="views"></div>
 

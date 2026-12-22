@@ -2,7 +2,8 @@
 const { spawn } = require('child_process'), fs = require('fs'), path = require('path'), root = path.join(__dirname, '..'), port = 9379, shots = process.argv[2];
 const wait = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
-  const t0 = Date.now(), app = spawn(path.join(root, 'target/release/snowmark.exe'), { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } });
+  const t0 = Date.now(), profile = fs.mkdtempSync(path.join(require('os').tmpdir(), 'snowmark-test-')); // its own profile, so an open Snowmark window doesn't interfere
+  const app = spawn(path.join(root, 'target/release/snowmark.exe'), { env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } });
   let code = 1;
   try {
     let page; for (let i = 0; i < 60 && !page; i++) { await wait(250); try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(p => p.type === 'page' && /tauri/.test(p.url)); } catch {} }
@@ -23,5 +24,6 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     const ok = demo.bridge && demo.hash === '#results' && demo.scores[0] > demo.scores[1] && demo.scores[1] > demo.scores[2] && files.rows.every(r => /^(junk|xvid)/.test(r.file) ? r.error : /^(recorded|fragmented)/.test(r.file) ? r.frames && !r.frozen /* recorded live, so frames may be missing */ : Math.abs(r.score - files.truth) < 4) && !problems.length;
     console.log(problems.length ? 'page errors: ' + problems.join('\n') : 'no page errors'); console.log(ok ? 'desktop app ok' : 'FAILED'); code = ok ? 0 : 1;
   } catch (e) { console.log('FAILED', e); }
-  app.kill(); process.exit(code);
+  app.kill(); await wait(500); try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {} // only the test's own temporary profile
+  process.exit(code);
 })();
