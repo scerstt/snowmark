@@ -97,8 +97,9 @@ $('go').onclick = async () => {
     if (!list.length) { $('status').textContent = 'None of the sources could be scored.'; return; }
     const synced = $('same').checked && list.length > 1;
     $('status').textContent = synced ? 'Lining the recordings up…' : ''; await new Promise(r => setTimeout(r, 30));
-    list.forEach((s, i) => { s.offset = 0; s.rate = 1; s.sync = null; if (synced && i) { s.sync = Cmp.align(list[0].r, s.r); if (s.sync.ok) { s.offset = s.sync.offset; s.rate = s.sync.rate; } } });
-    result = { list, synced, freeze: opts.freezeIsLoss }; await levelSources(); resetRange(); openView(true); build(); compute(); jumpGap(); $('status').textContent = '';
+    const fit = synced ? Cmp.lineUp(list.map(s => s.r)) : null;
+    list.forEach((s, i) => { s.offset = 0; s.rate = 1; s.sync = fit && fit.syncs[i]; if (s.sync && s.sync.ok) { s.offset = s.sync.offset; s.rate = s.sync.rate; } });
+    result = { list, synced, ref: list[fit ? fit.ref : 0], freeze: opts.freezeIsLoss }; await levelSources(); resetRange(); openView(true); build(); compute(); jumpGap(); $('status').textContent = '';
   } catch (e) { $('status').textContent = 'The comparison failed: ' + e.message; console.error(e); } finally { busy = false; const t = $('status').textContent; refresh(); if (t) $('status').textContent = t; }
 };
 
@@ -110,35 +111,39 @@ function showView() {
 function openView(dash) { history.pushState(null, '', dash ? '#results' : '#'); showView(); }
 addEventListener('popstate', showView); $('back').onclick = () => openView(false); $('seeResults').onclick = () => openView(true);
 
-// A flatter or softer picture also hides its static. Judge every source as if it rendered detail as strongly as the first one.
+// A flatter or softer picture also hides its static. Judge every source as if it rendered detail as strongly as the time reference.
 async function levelSources() {
-  const [ref, ...rest] = result.list; ref.look = null;
+  const { ref } = result, rest = result.list.filter(s => s !== ref); ref.look = null; await ref.rescale(1);
   await Promise.all(rest.map(async s => { await s.rescale(1); s.look = result.synced && s.sync.ok ? Cmp.rendering(ref, s) : null; await s.rescale(s.look ? s.look.gain : 1); }));
 }
-const clarity = s => s.look ? s.look.detail || 1 : 1; // fine detail relative to the first source
+const clarity = s => s.look ? s.look.detail || 1 : 1; // fine detail relative to the time reference
 
 // ---- results -------------------------------------------------------------------
 const endOf = s => s.r.t[s.r.t.length - 1] + 1 / s.info.fps;
-const toRef = (s, t) => (t - s.offset) / s.rate; // a source's own time on the first source's clock
-function bounds() { // on the first source's clock
-  const L = result.list; if (!result.synced) return [0, Math.max(...L.map(endOf))];
-  const a = Math.max(...L.map(s => toRef(s, 0))), b = Math.min(...L.map(s => toRef(s, endOf(s)))); return [a, b];
+const toRef = (s, t) => (t - s.offset) / s.rate; // a source's own time on the reference's clock
+const isRanked = s => !s.sync || s.sync.ok; // a recording that couldn't be lined up would be judged on different moments
+const ranked = () => result.list.filter(isRanked);
+const spanOf = s => ({ from: toRef(s, 0), to: toRef(s, endOf(s)) });
+function bounds() { // on the reference's clock
+  const L = ranked(); if (!result.synced) { result.overlap = true; return [0, Math.max(...L.map(endOf))]; }
+  const c = result.cover = Cmp.coverage(L.map(spanOf)); result.overlap = c.to > c.from;
+  return result.overlap ? [c.from, c.to] : [Math.min(...L.map(s => spanOf(s).from)), Math.max(...L.map(s => spanOf(s).to))];
 }
-function resetRange() { const [a, b] = bounds(); result.from = a; result.to = b; result.overlap = b > a; if (b <= a) { result.from = Math.min(...result.list.map(s => toRef(s, 0))); result.to = Math.max(...result.list.map(s => toRef(s, endOf(s)))); } showRange(); }
+function resetRange() { const [a, b] = bounds(); result.from = a; result.to = b; showRange(); }
 function showRange() { $('from').value = result.from.toFixed(2); $('to').value = result.to.toFixed(2); }
 $('all').onclick = () => { resetRange(); compute(); };
 $('from').onchange = $('to').onchange = () => { const [a, b] = bounds(), f = +$('from').value, t = +$('to').value; if (t > f) { result.from = Math.max(a, f); result.to = Math.min(b, t); if (result.to <= result.from) { result.from = a; result.to = b; } } showRange(); compute(); };
 
 function build() {
-  const { list, synced } = result; $('strips').replaceChildren(); $('views').replaceChildren();
+  const { list, synced } = result; $('strips').replaceChildren(); $('views').replaceChildren(); $('all').textContent = synced ? 'Whole shared section' : 'Whole recording';
   list.forEach((s, i) => {
-    const sync = !synced ? null : i === 0 ? el('div', { className: 'sync', textContent: 'Time reference' }) :
-      el('div', { className: 'sync' }, el('label', {}, 'Offset ', el('input', { type: 'number', step: '0.01', value: s.offset.toFixed(2), onchange: async e => { s.offset = +e.target.value || 0; s.rate = 1; s.sync = { ok: true, manual: true }; note(); await levelSources(); resetRange(); compute(); show(); } }), ' s'), el('div', { className: 'note' }));
+    const sync = !synced ? null : s === result.ref ? el('div', { className: 'sync', textContent: 'Time reference' }) :
+      el('div', { className: 'sync' }, el('label', {}, 'Offset ', el('input', { type: 'number', step: '0.01', value: s.sync.ok ? s.offset.toFixed(2) : '', placeholder: 'Not set', onchange: async e => { if (e.target.value === '' || !isFinite(e.target.value)) { e.target.value = s.sync.ok ? s.offset.toFixed(2) : ''; return; } s.offset = +e.target.value; s.rate = 1; s.sync = { ok: true, manual: true }; note(); await levelSources(); resetRange(); compute(); show(); } }), ' s'), el('div', { className: 'note' }));
     const c = el('canvas', { tabIndex: 0, ariaLabel: 'Integrity over time' }); s.nameEls = [el('div', { className: 'name' })];
     const row = el('div', { className: 'strip' }, el('div', {}, s.nameEls[0], sync), c); $('strips').append(row); s.strip = c;
-    const note = () => { const n = row.querySelector('.note'); if (n) { n.className = 'note' + (s.sync.ok ? '' : ' bad'); n.textContent = s.sync.manual ? 'Set by hand' : s.sync.ok ? 'Matched automatically' + (s.rate !== 1 ? ', clock drift corrected' : '') : '⚠ No match found, set by hand'; } }; note();
+    const note = () => { const n = row.querySelector('.note'); if (n) { n.className = 'note' + (s.sync.ok ? '' : ' bad'); n.textContent = s.sync.manual ? 'Set by hand' : s.sync.ok ? 'Matched automatically' + (s.rate !== 1 ? ', clock drift corrected' : '') : '⚠ No match, so not ranked. Set the offset to include it.'; } row.classList.toggle('out', !isRanked(s)); }; note();
     const at = e => { const b = c.getBoundingClientRect(); return result.from + Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * (result.to - result.from); };
-    c.onpointermove = e => { hover = at(e); drawStrips(); tip(e, sec(hover) + '\n' + list.map(x => `${x.name}: ${scoreAt(x, hover)}`).join('\n')); };
+    c.onpointermove = e => { hover = at(e); drawStrips(); tip(e, sec(hover) + '\n' + list.map(x => `${x.name}: ${isRanked(x) ? scoreAt(x, hover) : 'not lined up'}`).join('\n')); };
     c.onpointerleave = () => { hover = null; $('tip').hidden = true; drawStrips(); };
     c.onclick = e => { cursor = at(e); show(); }; c.onkeydown = e => { if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1); else return; e.preventDefault(); };
     s.vName = el('b'); s.vScore = el('span'); s.vNote = el('small'); s.vCanvas = el('canvas', { width: 640, height: 480 }); s.nameEls.push(s.vName);
@@ -152,27 +157,27 @@ function tip(e, text) { const t = $('tip'); t.textContent = text; t.hidden = fal
 const idxAt = (s, t) => { const x = t * s.rate + s.offset; return x < -0.05 || x > endOf(s) + 0.05 ? -1 : Cmp.nearest(s.r.t, x); };
 const scoreAt = (s, t) => { const i = idxAt(s, t); return i < 0 ? 'no footage' : pct(s.r.score[i]); };
 
-function compute() { result.st = Cmp.stats(result.list, result.synced, result.from, result.to, result.freeze); cursor = Math.min(result.to, Math.max(result.from, cursor)); renderNames(); drawStrips(); }
+function compute() { result.st = Cmp.stats(ranked(), result.synced, result.from, result.to, result.freeze); cursor = Math.min(result.to, Math.max(result.from, cursor)); renderNames(); drawStrips(); }
 
 function summary() {
-  const { list, st, synced } = result, order = list.map((s, i) => ({ s, p: st.per[i] })).filter(x => x.p).sort((a, b) => b.p.mean - a.p.mean);
+  const { list, st, synced, ref } = result, order = ranked().map((s, i) => ({ s, p: st.per[i] })).filter(x => x.p).sort((a, b) => b.p.mean - a.p.mean);
   if (!order.length) { $('headline').textContent = 'No footage in this range'; $('sub').textContent = ''; for (const id of ['fair', 'table', 'tiles', 'quality', 'breakdown', 'reports']) $(id).replaceChildren(); return; }
-  const [a, b] = order, gap = b ? a.p.mean - b.p.mean : 0, unmatched = list.filter(s => s.sync && !s.sync.ok);
-  $('headline').textContent = !b ? `${a.s.name}: ${pct(a.p.mean)} of the picture intact` : gap < 1 ? `Too close to call: ${a.s.name} and ${b.s.name}` : !synced ? `${a.s.name} scored highest on its own flight` : isSoft(a.s) ? `${a.s.name} scored highest, but its picture is softer` : `${a.s.name} has the most complete picture`;
-  let t = !b ? '' : gap < 1 ? `They average ${pct(a.p.mean)} and ${pct(b.p.mean)} intact, less than one point apart. ` : `On average ${pct(a.p.mean)} of its picture is intact, ${gap.toFixed(1)} points ahead of ${b.s.name}. `;
+  const [a, b] = order, gap = b ? a.p.mean - b.p.mean : 0, unmatched = list.filter(s => !isRanked(s)), versus = b && result.overlap;
+  $('headline').textContent = unmatched.length && !b ? 'These recordings couldn\'t be lined up' : b && !versus ? 'These recordings don\'t all overlap' : !b ? `${a.s.name}: ${pct(a.p.mean)} of the picture intact` : gap < 1 ? `Too close to call: ${a.s.name} and ${b.s.name}` : !synced ? `${a.s.name} scored highest on its own flight` : isSoft(a.s) ? `${a.s.name} scored highest, but its picture is softer` : `${a.s.name} has the most complete picture`;
+  let t = !versus ? '' : gap < 1 ? `They average ${pct(a.p.mean)} and ${pct(b.p.mean)} intact, less than one point apart. ` : `On average ${pct(a.p.mean)} of its picture is intact, ${gap.toFixed(1)} points ahead of ${b.s.name}. `;
   fairness(order, unmatched);
-  if (unmatched.length) t += `Couldn't line up ${unmatched.map(s => s.name).join(', ')} with ${list[0].name}. Set the offset by hand, or untick "Same flight" if these are separate flights.`;
-  else if (!result.overlap) t += 'These offsets leave no moment that every source recorded.';
-  $('sub').textContent = t;
-  const cols = [['Source'], ['Snowmark score', 'Average share of the picture free of interference. 100% is a perfect frame.'], ...(synced ? [['Moments won', 'Share of moments where this source beat every other by at least 2 points']] : []), ['Intact frames', 'Frames scoring 95% or more'], ['Broken frames', 'Frames scoring under 50%'], ['Worst 5% of frames', '5% of frames score at or below this'], ['Longest breakup', 'Longest unbroken stretch under 50%'], ['Signal lost', 'Blank or frozen picture, or footage missing from the recording'], ['Detail', 'Fine detail that persists between frames. A low value next to other sources means a softer picture, which can hide static. Same-flight scores are corrected for this.']];
+  if (unmatched.length) t += `${names(unmatched.map(s => s.name))} couldn't be lined up with ${ref.name}, so ${unmatched.length > 1 ? 'they aren\'t' : 'it isn\'t'} ranked. Set the offset by hand under Integrity over time to include ${unmatched.length > 1 ? 'them' : 'it'}.`;
+  if (!result.overlap) t += ' There is no moment that every source recorded, so the scores below come from different parts of the flight.';
+  $('sub').textContent = t.trim();
+  const cols = [['Source'], ['Snowmark score', 'Average share of the picture free of interference. 100% is a perfect frame.'], ...(synced && versus ? [['Moments won', 'Share of moments where this source beat every other by at least 2 points']] : []), ['Intact frames', 'Frames scoring 95% or more'], ['Broken frames', 'Frames scoring under 50%'], ['Worst 5% of frames', '5% of frames score at or below this'], ['Longest breakup', 'Longest unbroken stretch under 50%'], ['Signal lost', 'Blank or frozen picture, or footage missing from the recording'], ['Detail', 'Fine detail that persists between frames. A low value next to other sources means a softer picture, which can hide static. Same-flight scores are corrected for this.']];
   const head = el('tr', {}, ...cols.map(([n, d]) => el('th', { textContent: n, title: d || '' })));
   const body = order.map(({ s, p }, i) => el('tr', { className: i ? '' : 'top' }, el('td', { textContent: s.name }),
     el('td', { className: 'big' }, el('span', { className: 'meter' }, el('i', { style: `width:${p.mean}%` })), pct(p.mean)),
-    ...[...(synced ? [pct(p.wins)] : []), pct(p.intact), pct(p.broken), pct(p.worst), p.longest.toFixed(2) + ' s', pct(p.lost), p.detail.toFixed(1)].map(v => el('td', { textContent: v }))));
-  $('table').replaceChildren(el('thead', {}, head), el('tbody', {}, ...body));
+    ...[...(synced && versus ? [pct(p.wins)] : []), pct(p.intact), pct(p.broken), pct(p.worst), p.longest.toFixed(2) + ' s', pct(p.lost), p.detail.toFixed(1)].map(v => el('td', { textContent: v }))));
+  $('table').replaceChildren(el('thead', {}, head), el('tbody', {}, ...body, ...unmatched.map(s => el('tr', { className: 'out' }, el('td', { textContent: s.name }), el('td', { colSpan: cols.length - 1, textContent: 'Not ranked: couldn\'t be lined up with the others' })))));
   const steady = order.slice().sort((x, y) => x.p.longest - y.p.longest)[0], frames = order.reduce((n, x) => n + x.p.frames, 0);
   const tile = (label, value, note) => el('div', { className: 'tile' }, el('span', { textContent: label }), el('b', { textContent: value }), el('small', { textContent: note }));
-  $('tiles').replaceChildren(tile('Best Snowmark score', pct(a.p.mean), a.s.name), ...(b ? [tile('Lead over second place', gap.toFixed(1) + ' pts', b.s.name)] : []),
+  $('tiles').replaceChildren(tile('Best Snowmark score', pct(a.p.mean), a.s.name), ...(versus ? [tile('Lead over second place', gap.toFixed(1) + ' pts', b.s.name)] : []),
     tile('Steadiest picture', steady.p.longest.toFixed(2) + ' s', 'Longest breakup, ' + steady.s.name),
     tile('Frames scored', frames.toLocaleString(), `${(result.to - result.from).toFixed(1)} s across ${order.length} source${order.length > 1 ? 's' : ''}`));
   $('quality').replaceChildren(...order.map(({ s, p }) => el('div', { className: 'stack' }, el('div', { className: 'name', textContent: s.name }), el('div', { className: 'track full' },
@@ -191,17 +196,28 @@ function summary() {
     ...p.parts.map((v, k) => v < 0.05 ? null : el('i', { style: `width:${v / max * 82}%;background:var(--s${k})`, onpointermove: e => tip(e, `${s.name}\n${LABEL[TYPES[k]]}: ${pct(v)}`), onpointerleave: () => { $('tip').hidden = true; } })), el('span', { textContent: pct(100 - p.mean) })))));
 }
 
-const isSoft = s => result.synced && clarity(s) < 0.75 * Math.max(...result.list.map(clarity));
+const names = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+const dur = t => { const s = Math.round(t); return t < 59.95 ? t.toFixed(1) + ' s' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const isSoft = s => result.synced && clarity(s) < 0.75 * Math.max(...ranked().map(clarity));
 
 // Says plainly how far this comparison can be trusted, and what was corrected to make it fair.
 function fairness(order, unmatched) {
-  const { list, synced } = result, notes = [], add = (kind, text) => notes.push([kind, text]), box = $('fair'); box.hidden = list.length < 2; if (box.hidden) return;
-  const names = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1], ref = list[0].name;
+  const { synced, cover } = result, list = ranked(), notes = [], add = (kind, text) => notes.push([kind, text]), box = $('fair'); box.hidden = result.list.length < 2; if (box.hidden) return;
+  const ref = result.ref.name;
   if (!synced) add('warn', 'These were compared as separate flights. Range, obstacles and scenery all change the score, so this can\'t show which source is better. For that, record the same flight on every source at the same time.');
-  else if (unmatched.length) add('warn', `${names(unmatched.map(s => s.name))} didn't match ${ref}, so it may not be the same flight. Its result isn't a fair comparison.`);
-  else add('ok', 'Same flight, matched frame by frame.');
+  if (synced && unmatched.length) add('warn', `${names(unmatched.map(s => s.name))} didn't match ${ref} and ${unmatched.length > 1 ? 'are' : 'is'} left out of the ranking. ${unmatched.length > 1 ? 'They' : 'It'} may be from another flight, or share too little of this one.`);
+  if (synced && list.length > 1 && !result.overlap) add('warn', 'There is no moment that every recording covers, so these scores can\'t be compared.');
+  if (synced && list.length > 1 && result.overlap) {
+    const length = cover.to - cover.from, count = list.length === 2 ? 'both' : `all ${list.length}`, part = result.to - result.from;
+    const hand = list.filter(s => s.sync && s.sync.manual);
+    if (hand.length) add('warn', `${names(hand.map(s => s.name))} ${hand.length > 1 ? 'were' : 'was'} lined up by hand. Check that the frames below show the same moment.`);
+    add('ok', `${hand.length ? '' : 'Same flight, matched frame by frame. '}Compared the ${dur(length)} that ${count} recordings share${length - part > 0.05 ? `, narrowed to ${dur(part)} by the From and to boxes` : ''}.`);
+    const spare = list.map(s => { const { from, to } = spanOf(s), a = cover.from - from, b = to - cover.to, bits = [a >= 0.5 ? `the first ${dur(a)}` : '', b >= 0.5 ? `the last ${dur(b)}` : ''].filter(Boolean); return bits.length ? `${bits.join(' and ')} of ${s.name}` : ''; }).filter(Boolean);
+    if (spare.length) add('ok', `Not used, because not every recording covers it: ${spare.join('; ')}.`);
+    if (cover.limit) { const who = cover.limit.who.map(i => list[i].name), many = who.length > 1; add('warn', `${names(who)} ${many ? 'cut' : 'cuts'} this comparison short. Without ${many ? 'them' : 'it'}, the others share ${dur(cover.limit.length)}.`); }
+  }
   if (synced) {
-    const drift = list.filter(s => s.rate !== 1), level = list.filter(s => s.look && Math.abs(s.look.gain - 1) >= 0.05), blind = list.filter((s, i) => i && s.sync.ok && !s.look), soft = order.filter(x => isSoft(x.s));
+    const drift = list.filter(s => s.rate !== 1), level = list.filter(s => s.look && Math.abs(s.look.gain - 1) >= 0.05), blind = list.filter(s => s !== result.ref && !s.look), soft = order.filter(x => isSoft(x.s));
     if (drift.length) add('ok', `Clock drift corrected for ${names(drift.map(s => `${s.name} (${((s.rate - 1) * 100).toFixed(2)}%)`))}.`);
     if (level.length) add('ok', `Sharpness and contrast evened out, because a soft or flat picture hides static: ${names(level.map(s => `${s.name} shows ${Math.round(Math.abs(s.look.gain - 1) * 100)}% ${s.look.gain < 1 ? 'less' : 'more'} ${s.look.detail ? 'fine detail' : 'contrast'} than ${ref}`))}.`);
     if (blind.length) add('warn', `Too few clean moments to compare the sharpness of ${names(blind.map(s => s.name))} with ${ref}.`);
@@ -236,6 +252,7 @@ async function show() {
   const { list } = result, req = ++viewReq; drawStrips(); $('moment').textContent = 'At ' + sec(cursor);
   await Promise.all(list.map(async s => {
     const i = idxAt(s, cursor); s.view = null;
+    if (!isRanked(s)) { s.vScore.textContent = ''; s.vNote.textContent = 'Not lined up, so there is no matching moment to show'; paint(s); return; }
     if (i < 0) { s.vScore.textContent = ''; s.vNote.textContent = 'No footage at this moment'; paint(s); return; }
     s.vScore.textContent = pct(s.r.score[i]); const f = s.r.flags[i], top = TYPES.map((t, k) => [LABEL[t], 100 * s.r.parts[k][i]]).filter(x => x[1] >= 1).sort((a, b) => b[1] - a[1]);
     s.vNote.textContent = f & 1 ? 'No signal' : f & 2 ? 'Picture frozen' : top.length ? top.map(x => `${x[0]} ${x[1].toFixed(0)}%`).join(', ') : 'No visible interference';
@@ -267,6 +284,6 @@ async function save(name, rows) {
   }
   const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
-$('csv1').onclick = () => save('comparison-summary.csv', [['Source', 'Integrity %', 'Median %', 'Worst 5% of frames %', 'Moments won %', 'Intact frames %', 'Broken frames %', 'Signal lost %', 'Longest breakup s', 'Detail', ...TYPES.map(t => LABEL[t] + ' %'), 'Frames', 'Offset s', 'Clock rate', 'Fine detail vs first source'],
-  ...result.list.map((s, i) => [s, result.st.per[i]]).filter(x => x[1]).map(([s, p]) => [s.name, ...[p.mean, p.median, p.worst].map(v => v.toFixed(2)), result.synced ? p.wins.toFixed(2) : '', ...[p.intact, p.broken, p.lost, p.longest, p.detail, ...p.parts].map(v => v.toFixed(2)), p.frames, s.offset.toFixed(3), s.rate.toFixed(5), s.look && s.look.detail ? s.look.detail.toFixed(3) : ''])]);
-$('csv2').onclick = () => { const { st, list } = result; save('comparison-frames.csv', [['Time s', ...list.map(s => s.name + ' integrity %')], ...Array.from(st.times, (t, i) => [t.toFixed(3), ...st.rows.map(r => isNaN(r[i]) ? '' : r[i].toFixed(2))])]); };
+$('csv1').onclick = () => save('comparison-summary.csv', [['Source', 'Integrity %', 'Median %', 'Worst 5% of frames %', 'Moments won %', 'Intact frames %', 'Broken frames %', 'Signal lost %', 'Longest breakup s', 'Detail', ...TYPES.map(t => LABEL[t] + ' %'), 'Frames', 'Offset s', 'Clock rate', 'Fine detail vs reference', 'Compared from s', 'Compared to s'],
+  ...ranked().map((s, i) => [s, result.st.per[i]]).filter(x => x[1]).map(([s, p]) => [s.name, ...[p.mean, p.median, p.worst].map(v => v.toFixed(2)), result.synced ? p.wins.toFixed(2) : '', ...[p.intact, p.broken, p.lost, p.longest, p.detail, ...p.parts].map(v => v.toFixed(2)), p.frames, s.offset.toFixed(3), s.rate.toFixed(5), s.look && s.look.detail ? s.look.detail.toFixed(3) : '', result.from.toFixed(2), result.to.toFixed(2)]), ...result.list.filter(s => !isRanked(s)).map(s => [s.name, 'Not ranked: could not be lined up'])]);
+$('csv2').onclick = () => { const { st } = result, list = ranked(); save('comparison-frames.csv', [['Time s', ...list.map(s => s.name + ' integrity %')], ...Array.from(st.times, (t, i) => [t.toFixed(3), ...st.rows.map(r => isNaN(r[i]) ? '' : r[i].toFixed(2))])]); };

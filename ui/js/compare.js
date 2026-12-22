@@ -125,6 +125,34 @@ function CompareFactory() {
     });
     return { per, times, rows, ties: 100 * ties / n, step };
   }
-  return { align, rendering, stats, nearest, GAP };
+  /* Lines every recording up with one of them. That is the first, unless most of the others don't match it:
+   * then the first is probably the odd one out, and the recording that matches the most others is used instead. */
+  function lineUp(results) {
+    const n = results.length, tried = new Set(); let best = null;
+    for (let ref = 0; ref < n; ref++) {
+      if (tried.has(ref)) continue;
+      const syncs = results.map((r, i) => i === ref ? null : align(results[ref], r)), matched = syncs.filter(s => s && s.ok).length;
+      tried.add(ref); syncs.forEach((s, i) => { if (s && s.ok) tried.add(i); }); // the same group would only be found again
+      if (!best || matched > best.matched) best = { ref, syncs, matched };
+      if (best.matched * 2 >= n - 1) break;
+    }
+    return best;
+  }
+
+  /* spans: [{from, to}] on one clock. Returns the section they all cover and, if a few recordings are cutting it
+   * short, which ones (`limit.who`) and how much the rest would share without them (`limit.length`). */
+  function coverage(spans) {
+    const shared = list => ({ from: Math.max(...list.map(s => s.from)), to: Math.min(...list.map(s => s.to)) }), all = shared(spans), now = Math.max(0, all.to - all.from);
+    const order = spans.map((_, i) => i).sort((a, b) => (spans[a].to - spans[a].from) - (spans[b].to - spans[b].from));
+    const groups = [...order.map(i => [i]), ...order.map((_, k) => order.slice(0, k + 1)).slice(1)].filter(g => spans.length - g.length >= 2);
+    let limit = null;
+    for (const who of groups) {
+      const s = shared(spans.filter((_, i) => !who.includes(i))), length = s.to - s.from;
+      if (length - now < Math.max(5, now * 0.25)) continue;
+      if (!limit || who.length < limit.who.length || (who.length === limit.who.length && length > limit.length)) limit = { who, length };
+    }
+    return { ...all, limit };
+  }
+  return { align, lineUp, coverage, rendering, stats, nearest, GAP };
 }
 if (typeof module !== 'undefined') module.exports = CompareFactory;

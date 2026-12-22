@@ -105,3 +105,5 @@ tr.top td:first-child { font-weight: 600; }
 #fair { background: var(--surface); border-radius: 8px; padding: 14px 18px; margin-bottom: 20px; }
 #fair p { display: flex; gap: 10px; margin: 8px 0 0; max-width: 95ch; } #fair p span { color: var(--ink2); overflow-wrap: anywhere; }
 #fair .ok b { color: #0aac23; } #fair .warn b { color: var(--warn); } #fair .warn span { color: var(--ink); }
+
+.strip.out canvas { opacity: 0.35; } #table tr.out td { color: var(--ink2); text-align: left; }
