@@ -164,12 +164,12 @@ function summary() {
   if (!order.length) { $('headline').textContent = 'No footage in this range'; $('sub').textContent = ''; for (const id of ['fair', 'table', 'tiles', 'quality', 'breakdown', 'reports']) $(id).replaceChildren(); return; }
   const [a, b] = order, gap = b ? a.p.mean - b.p.mean : 0, unmatched = list.filter(s => !isRanked(s)), versus = b && result.overlap;
   $('headline').textContent = unmatched.length && !b ? 'These recordings couldn\'t be lined up' : b && !versus ? 'These recordings don\'t all overlap' : !b ? `${a.s.name}: ${pct(a.p.mean)} of the picture intact` : gap < 1 ? `Too close to call: ${a.s.name} and ${b.s.name}` : !synced ? `${a.s.name} scored highest on its own flight` : isSoft(a.s) ? `${a.s.name} scored highest, but its picture is softer` : `${a.s.name} has the most complete picture`;
-  let t = !versus ? '' : gap < 1 ? `They average ${pct(a.p.mean)} and ${pct(b.p.mean)} intact, less than one point apart. ` : `On average ${pct(a.p.mean)} of its picture is intact, ${gap.toFixed(1)} points ahead of ${b.s.name}. `;
+  let t = !versus ? '' : gap < 1 ? `They average ${pct(a.p.mean)} and ${pct(b.p.mean)} intact, less than 1% apart. ` : `On average ${pct(a.p.mean)} of its picture is intact, compared with ${pct(b.p.mean)} for ${b.s.name}. `;
   fairness(order, unmatched);
   if (unmatched.length) t += `${names(unmatched.map(s => s.name))} couldn't be lined up with ${ref.name}, so ${unmatched.length > 1 ? 'they aren\'t' : 'it isn\'t'} ranked. Set the offset by hand under Integrity over time to include ${unmatched.length > 1 ? 'them' : 'it'}.`;
   if (!result.overlap) t += ' There is no moment that every source recorded, so the scores below come from different parts of the flight.';
   $('sub').textContent = t.trim();
-  const cols = [['Source'], ['Snowmark score', 'Average share of the picture free of interference. 100% is a perfect frame.'], ...(synced && versus ? [['Moments won', 'Share of moments where this source beat every other by at least 2 points']] : []), ['Intact frames', 'Frames scoring 95% or more'], ['Broken frames', 'Frames scoring under 50%'], ['Worst 5% of frames', '5% of frames score at or below this'], ['Longest breakup', 'Longest unbroken stretch under 50%'], ['Signal lost', 'Blank or frozen picture, or footage missing from the recording'], ['Detail', 'Fine detail that persists between frames. A low value next to other sources means a softer picture, which can hide static. Same-flight scores are corrected for this.']];
+  const cols = [['Source'], ['Snowmark score', 'Average share of the picture free of interference. 100% is a perfect frame.'], ...(synced && versus ? [['Moments won', 'Share of moments where this source scored at least 2% higher than every other']] : []), ['Intact frames', 'Frames scoring 95% or more'], ['Broken frames', 'Frames scoring under 50%'], ['Worst 5% of frames', '5% of frames score at or below this'], ['Longest breakup', 'Longest unbroken stretch under 50%'], ['Signal lost', 'Blank or frozen picture, or footage missing from the recording'], ['Detail', 'Fine detail that persists between frames. A low value next to other sources means a softer picture, which can hide static. Same-flight scores are corrected for this.']];
   const head = el('tr', {}, ...cols.map(([n, d]) => el('th', { textContent: n, title: d || '' })));
   const body = order.map(({ s, p }, i) => el('tr', { className: i ? '' : 'top' }, el('td', { textContent: s.name }),
     el('td', { className: 'big' }, el('span', { className: 'meter' }, el('i', { style: `width:${p.mean}%` })), pct(p.mean)),
@@ -177,7 +177,7 @@ function summary() {
   $('table').replaceChildren(el('thead', {}, head), el('tbody', {}, ...body, ...unmatched.map(s => el('tr', { className: 'out' }, el('td', { textContent: s.name }), el('td', { colSpan: cols.length - 1, textContent: 'Not ranked: couldn\'t be lined up with the others' })))));
   const steady = order.slice().sort((x, y) => x.p.longest - y.p.longest)[0], frames = order.reduce((n, x) => n + x.p.frames, 0);
   const tile = (label, value, note) => el('div', { className: 'tile' }, el('span', { textContent: label }), el('b', { textContent: value }), el('small', { textContent: note }));
-  $('tiles').replaceChildren(tile('Best Snowmark score', pct(a.p.mean), a.s.name), ...(versus ? [tile('Lead over second place', gap.toFixed(1) + ' pts', b.s.name)] : []),
+  $('tiles').replaceChildren(tile('Best Snowmark score', pct(a.p.mean), a.s.name), ...(versus ? [tile('Lead over second place', pct(gap), `${pct(a.p.mean)} against ${pct(b.p.mean)} for ${b.s.name}`)] : []),
     tile('Steadiest picture', steady.p.longest.toFixed(2) + ' s', 'Longest breakup, ' + steady.s.name),
     tile('Frames scored', frames.toLocaleString(), `${(result.to - result.from).toFixed(1)} s across ${order.length} source${order.length > 1 ? 's' : ''}`));
   $('quality').replaceChildren(...order.map(({ s, p }) => el('div', { className: 'stack' }, el('div', { className: 'name', textContent: s.name }), el('div', { className: 'track full' },
@@ -221,10 +221,10 @@ function fairness(order, unmatched) {
     if (drift.length) add('ok', `Clock drift corrected for ${names(drift.map(s => `${s.name} (${((s.rate - 1) * 100).toFixed(2)}%)`))}.`);
     if (level.length) add('ok', `Sharpness and contrast evened out, because a soft or flat picture hides static: ${names(level.map(s => `${s.name} shows ${Math.round(Math.abs(s.look.gain - 1) * 100)}% ${s.look.gain < 1 ? 'less' : 'more'} ${s.look.detail ? 'fine detail' : 'contrast'} than ${ref}`))}.`);
     if (blind.length) add('warn', `Too few clean moments to compare the sharpness of ${names(blind.map(s => s.name))} with ${ref}.`);
-    if (soft.length) add('warn', `${names(soft.map(x => x.s.name))} ${soft.length > 1 ? 'have' : 'has'} a noticeably softer picture. The correction can't recover everything blur hides, so the score may still flatter ${soft.length > 1 ? 'them' : 'it'} by up to about 8 points.`);
+    if (soft.length) add('warn', `${names(soft.map(x => x.s.name))} ${soft.length > 1 ? 'have' : 'has'} a noticeably softer picture. The correction can't recover everything blur hides, so the score may still flatter ${soft.length > 1 ? 'them' : 'it'} by up to about 8%.`);
   }
   const gaps = order.filter(x => x.p.missing >= 0.25); if (gaps.length) add(result.freeze ? 'ok' : 'warn', `Missing footage counted as lost picture: ${names(gaps.map(x => `${x.p.missing.toFixed(1)} s in ${x.s.name}`))}.`);
-  const sizes = new Set(list.map(s => s.info.height)); if (sizes.size > 1) add('warn', 'The recordings have different resolutions, which can shift scores by a few points. Use matching settings where you can.');
+  const sizes = new Set(list.map(s => s.info.height)); if (sizes.size > 1) add('warn', 'The recordings have different resolutions, which can shift scores by a few percent. Use matching settings where you can.');
   box.replaceChildren(el('h3', { textContent: 'Is this a fair comparison?' }), ...notes.map(([k, t]) => el('p', { className: k }, el('b', { textContent: k === 'ok' ? '✓' : '⚠', ariaLabel: k === 'ok' ? 'Good' : 'Caution' }), el('span', { textContent: t }))));
 }
 
