@@ -10,8 +10,8 @@ function EngineFactory(base64) {
       get count() { return x.session_count(s); },
       push(rgba, t) { const scale = rgba.length === 640 * 480 * 4 ? 2 : 1; new Uint8Array(x.memory.buffer, x.session_input(s), rgba.length).set(rgba); x.session_push(s, t, scale); },
       map(i) { const p = x.session_map(s, i); return p ? copy(Uint8Array, p, 1200) : null; },
-      finish(freezeIsLoss) {
-        const n = x.session_finish(s, freezeIsLoss ? 1 : 0), col = (T, k, m = 1) => copy(T, x.session_column(s, k), n * m);
+      finish(freezeIsLoss, gain = 1) {
+        const n = x.session_finish(s, freezeIsLoss ? 1 : 0, gain), col = (T, k, m = 1) => copy(T, x.session_column(s, k), n * m);
         return { t: col(Float64Array, 0), score: col(Float32Array, 1), detail: col(Float32Array, 2), flags: col(Uint8Array, 3), thumbs: col(Float32Array, 4, 108), parts: [5, 6, 7, 8, 9].map(k => col(Float32Array, k)) };
       },
       free() { x.session_free(s); },

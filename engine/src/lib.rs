@@ -42,6 +42,8 @@ pub mod tune {
     pub const STREAK_RUN: usize = 7;
     /// Line displacement in pixels of a 320-wide picture.
     pub const TEAR: (f32, f32) = (1.2, 5.0);
+    /// Sudden brightness change of a full-width band, in grey levels.
+    pub const BAR: (f32, f32) = (12.0, 50.0);
     pub const CHROMA: (f32, f32) = (3.0, 22.0);
     pub const CHROMA_WEIGHT: f32 = 0.35;
     pub const COLOUR_LOSS_WEIGHT: f32 = 0.35;

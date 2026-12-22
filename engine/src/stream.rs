@@ -1,6 +1,6 @@
 //! Scores a whole recording: frames go in one at a time, judgements come out at the end.
 
-use crate::{detect, tune, Frame, KINDS, MW, NB, THUMB};
+use crate::{detect, ramp, tune, Frame, BH, BW, KINDS, MH, MW, NB, THUMB};
 
 #[derive(Clone)]
 pub struct Record {
@@ -15,7 +15,69 @@ pub struct Record {
     /// How long the picture has been standing still, in seconds.
     pub frozen: f64,
     pub change: f32,
-    pub map: Box<[u8; NB]>,
+    pub layers: Layers,
+}
+
+/// What each detector found, kept so a frame can be judged again at a different gain.
+/// Values are bytes; long recordings hold tens of thousands of these.
+#[derive(Clone)]
+pub struct Layers {
+    /// Unexplained grain, in fifths of a grey level.
+    grain: Box<[u8; NB]>,
+    streaks: Box<[u8; NB]>,
+    /// Tearing, bars and roll, which always span the full width.
+    rows: [u8; BH],
+    colour: Box<[u8; MW * MH]>,
+}
+
+impl Layers {
+    fn empty() -> Layers {
+        Layers { grain: Box::new([0; NB]), streaks: Box::new([0; NB]), rows: [0; BH], colour: Box::new([0; MW * MH]) }
+    }
+
+    /// Damage by kind for one block. `gain`: see [`Stream::judge`].
+    fn block(&self, i: usize, gain: f32) -> [f32; 4] {
+        let (y, x) = (i / BW, i % BW);
+        [
+            ramp(self.grain[i] as f32 / 5.0 / gain, tune::SNOW),
+            self.streaks[i] as f32 / 255.0,
+            self.rows[y] as f32 / 255.0,
+            self.colour[(y / 2) * MW + x / 2] as f32 / 255.0,
+        ]
+    }
+}
+
+/// Combines the kinds of damage in one block into a total and each kind's share of it.
+fn combine(v: [f32; 4]) -> (f32, [f32; 4]) {
+    let d = 1.0 - v.iter().map(|x| 1.0 - x).product::<f32>();
+    let sum: f32 = v.iter().sum();
+    (d, if sum > 0.0 { v.map(|x| d * x / sum) } else { [0.0; 4] })
+}
+
+impl Record {
+    /// Damage map, 40x30 blocks, 0-255.
+    pub fn map(&self, gain: f32) -> [u8; NB] {
+        if self.blank {
+            return [255; NB];
+        }
+        std::array::from_fn(|i| (combine(self.layers.block(i, gain)).0 * 255.0).round() as u8)
+    }
+
+    /// Damage and its parts at a given gain.
+    fn at_gain(&self, gain: f32) -> (f32, [f32; KINDS]) {
+        if self.blank || (gain - 1.0).abs() < 0.02 {
+            return (self.damage, self.parts);
+        }
+        let (mut damage, mut parts) = (0f32, [0f32; KINDS]);
+        for i in 0..NB {
+            let (d, p) = combine(self.layers.block(i, gain));
+            damage += d / NB as f32;
+            for k in 0..4 {
+                parts[k] += p[k] / NB as f32;
+            }
+        }
+        (damage, parts)
+    }
 }
 
 /// Final verdict on one frame.
@@ -45,31 +107,33 @@ struct Scored {
     parts: [f32; KINDS],
     damage: f32,
     detail: f32,
-    map: Box<[u8; NB]>,
+    layers: Layers,
 }
 
 fn compare(cur: &Frame, prev: &Frame, prev2: Option<&Frame>) -> Scored {
-    let mut layers = [[0f32; NB]; 4];
-    let mut res = Scored { parts: [0.0; KINDS], damage: 0.0, detail: 0.0, map: Box::new([0; NB]) };
     let mv = detect::motion(cur, prev);
-    res.detail = detect::snow(cur, prev, prev2, &mv, &mut layers[0]);
-    detect::streaks(cur, prev, &mv, &mut layers[1]);
-    detect::tearing(cur, prev, &mv, &mut layers[2]);
-    detect::chroma(cur, prev, &mv, &mut layers[3]);
+    let (mut grain, mut streaks) = ([0f32; NB], [0f32; NB]);
+    let (mut tears, mut bars) = ([0f32; BH], [0f32; BH]);
+    let mut colour = [0f32; MW * MH];
+    let detail = detect::snow(cur, prev, prev2, &mv, &mut grain);
+    detect::streaks(cur, prev, &mv, &mut streaks);
+    detect::tearing(cur, prev, &mv, &mut tears);
+    detect::bars(cur, prev, prev2, &mv, &mut bars);
+    detect::chroma(cur, prev, &mv, &mut colour);
     let roll = if detect::rolled(cur, prev) { tune::ROLL_DAMAGE } else { 0.0 };
+    let rows: [f32; BH] = std::array::from_fn(|y| tears[y].max(bars[y]).max(roll));
+    let (mut damage, mut parts) = (0f32, [0f32; KINDS]);
     for i in 0..NB {
-        let v = [layers[0][i], layers[1][i], layers[2][i].max(roll), layers[3][i]];
-        let d = 1.0 - v.iter().map(|x| 1.0 - x).product::<f32>();
-        let sum: f32 = v.iter().sum();
-        res.map[i] = (d * 255.0).round() as u8;
-        res.damage += d / NB as f32;
-        if sum > 0.0 {
-            for k in 0..4 {
-                res.parts[k] += d * v[k] / sum / NB as f32;
-            }
+        let (y, x) = (i / BW, i % BW);
+        let (d, p) = combine([ramp(grain[i], tune::SNOW), streaks[i], rows[y], colour[(y / 2) * MW + x / 2]]);
+        damage += d / NB as f32;
+        for k in 0..4 {
+            parts[k] += p[k] / NB as f32;
         }
     }
-    res
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let layers = Layers { grain: Box::new(grain.map(|v| (v * 5.0).round() as u8)), streaks: Box::new(streaks.map(byte)), rows: rows.map(byte), colour: Box::new(colour.map(byte)) };
+    Scored { parts, damage, detail, layers }
 }
 
 impl Stream {
@@ -91,7 +155,7 @@ impl Stream {
         let scored = if blank {
             let mut parts = [0.0; KINDS];
             parts[4] = 1.0;
-            Some(Scored { parts, damage: 1.0, detail: 0.0, map: Box::new([255; NB]) })
+            Some(Scored { parts, damage: 1.0, detail: 0.0, layers: Layers::empty() })
         } else {
             self.last.as_ref().map(|p| compare(&f, p, self.before.as_ref()))
         };
@@ -103,18 +167,21 @@ impl Stream {
                 r.parts = s.parts;
                 r.damage = s.damage;
                 r.detail = s.detail;
-                r.map = s.map.clone();
+                r.layers = s.layers.clone();
             }
             self.opening = false;
         }
-        let s = scored.unwrap_or(Scored { parts: [0.0; KINDS], damage: 0.0, detail: 0.0, map: Box::new([0; NB]) });
-        self.records.push(Record { t, thumb: f.thumb, parts: s.parts, damage: s.damage, detail: s.detail, sat: f.sat, blank, dup: false, frozen: 0.0, change, map: s.map });
+        let s = scored.unwrap_or(Scored { parts: [0.0; KINDS], damage: 0.0, detail: 0.0, layers: Layers::empty() });
+        self.records.push(Record { t, thumb: f.thumb, parts: s.parts, damage: s.damage, detail: s.detail, sat: f.sat, blank, dup: false, frozen: 0.0, change, layers: s.layers });
         self.last_record = self.records.len() - 1;
         self.before = self.last.replace(f);
     }
 
     /// Second pass over the whole recording: judgements that need context.
-    pub fn judge(&self, freeze_is_loss: bool) -> Vec<Judged> {
+    /// `gain` is how strongly this source renders fine detail relative to the source it is compared with:
+    /// a flatter or softer picture also hides its static, which must not count in its favour.
+    /// Use 1 to judge it on its own.
+    pub fn judge(&self, freeze_is_loss: bool, gain: f32) -> Vec<Judged> {
         let recs = &self.records;
         let mut sats: Vec<f32> = recs.iter().filter(|r| !r.blank).map(|r| r.sat).collect();
         sats.sort_unstable_by(f32::total_cmp);
@@ -122,7 +189,7 @@ impl Stream {
         let mut out: Vec<Judged> = recs
             .iter()
             .map(|r| {
-                let (mut d, mut parts) = (r.damage, r.parts);
+                let (mut d, mut parts) = r.at_gain(gain);
                 let no_colour = !r.blank && normal > 6.0 && r.sat < normal * 0.2;
                 if no_colour {
                     let worse = 1.0 - (1.0 - d) * (1.0 - tune::COLOUR_LOSS_WEIGHT);
@@ -154,4 +221,4 @@ impl Stream {
     }
 }
 
-const _: () = assert!(MW * 2 == crate::BW);
+const _: () = assert!(MW * 2 == BW && MH * 2 == BH);

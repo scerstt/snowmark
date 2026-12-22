@@ -11,6 +11,8 @@ pub struct Session {
     flags: Vec<u8>,
     parts: [Vec<f32>; KINDS],
     thumbs: Vec<f32>,
+    gain: f32,
+    map: [u8; NB],
 }
 
 #[no_mangle]
@@ -24,6 +26,8 @@ pub extern "C" fn session_new() -> *mut Session {
         flags: vec![],
         parts: Default::default(),
         thumbs: vec![],
+        gain: 1.0,
+        map: [0; NB],
     }))
 }
 
@@ -62,18 +66,21 @@ pub unsafe extern "C" fn session_count(s: *const Session) -> usize {
 /// # Safety
 /// As `session_free`.
 #[no_mangle]
-pub unsafe extern "C" fn session_map(s: *const Session, i: usize) -> *const u8 {
-    let s = &*s;
-    s.stream.records.get(i).map_or(std::ptr::null(), |r| r.map.as_ptr())
+pub unsafe extern "C" fn session_map(s: *mut Session, i: usize) -> *const u8 {
+    let s = &mut *s;
+    let Some(r) = s.stream.records.get(i) else { return std::ptr::null() };
+    s.map = r.map(s.gain);
+    s.map.as_ptr()
 }
 
 /// Judges the recording and fills the output columns; returns the number of frames.
 /// # Safety
 /// As `session_free`.
 #[no_mangle]
-pub unsafe extern "C" fn session_finish(s: *mut Session, freeze_is_loss: u32) -> usize {
+pub unsafe extern "C" fn session_finish(s: *mut Session, freeze_is_loss: u32, gain: f32) -> usize {
     let s = &mut *s;
-    let judged = s.stream.judge(freeze_is_loss != 0);
+    s.gain = gain;
+    let judged = s.stream.judge(freeze_is_loss != 0, gain);
     let recs = &s.stream.records;
     s.t = recs.iter().map(|r| r.t).collect();
     s.detail = recs.iter().map(|r| r.detail).collect();

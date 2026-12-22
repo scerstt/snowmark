@@ -127,7 +127,8 @@ fn detail_match(cur: &Frame, prev: &Frame, px: usize, py: usize, dx: i32, dy: i3
     }
 }
 
-/// Fine grain the previous frame cannot account for. Returns the average level of persistent detail.
+/// Level of fine grain the previous frame cannot account for, in grey levels per block.
+/// Returns the average level of persistent detail.
 pub fn snow(cur: &Frame, prev: &Frame, prev2: Option<&Frame>, mv: &Motion, out: &mut [f32; NB]) -> f32 {
     let mut mv2: Option<Motion> = None;
     let mut detail = 0f32;
@@ -155,7 +156,7 @@ pub fn snow(cur: &Frame, prev: &Frame, prev2: Option<&Frame>, mv: &Motion, out: 
             }
             detail += m.cov.sqrt();
             for (k, e) in e.iter().enumerate() {
-                out[(by * 2 + (k >> 1)) * BW + bx * 2 + (k & 1)] = ramp((e * (1.0 - m.r)).sqrt(), tune::SNOW);
+                out[(by * 2 + (k >> 1)) * BW + bx * 2 + (k & 1)] = (e * (1.0 - m.r)).sqrt();
             }
         }
     }
@@ -220,7 +221,7 @@ fn row_sad(a: &Frame, ya: usize, b: &Frame, yb: usize, d: i32) -> f32 {
 
 /// Lines knocked sideways: displaced relative to the frame's own motion AND visibly broken from
 /// the line above or below. Needing both keeps parallax and roll from counting.
-pub fn tearing(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; NB]) {
+pub fn tearing(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; BH]) {
     const R: i32 = 40;
     let dy = median(&mv.y);
     let mut shift = [None::<f64>; H];
@@ -312,12 +313,12 @@ pub fn tearing(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; NB]) {
         }
         y = e;
     }
-    for (rows, o) in damage.chunks_exact(8).zip(out.chunks_exact_mut(BW)) {
-        o.fill(rows.iter().sum::<f32>() / 8.0);
+    for (rows, o) in damage.chunks_exact(8).zip(out) {
+        *o = rows.iter().sum::<f32>() / 8.0;
     }
 }
 
-pub fn chroma(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; NB]) {
+pub fn chroma(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; MW * MH]) {
     let quarter = |v: i32| (v as f32 / 4.0 + 0.5).floor() as i32;
     for by in 0..MH {
         for bx in 0..MW {
@@ -338,11 +339,49 @@ pub fn chroma(cur: &Frame, prev: &Frame, mv: &Motion, out: &mut [f32; NB]) {
                 }
                 v += aa / 16.0 * (1.0 - (ab / (aa * bb + 1e-6).sqrt()).clamp(0.0, 1.0));
             }
-            let d = tune::CHROMA_WEIGHT * ramp(v.sqrt(), tune::CHROMA);
-            for (y, x) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                out[(by * 2 + y) * BW + bx * 2 + x] = d;
-            }
+            out[i] = tune::CHROMA_WEIGHT * ramp(v.sqrt(), tune::CHROMA);
         }
+    }
+}
+
+/// Bars and flashes: full-width bands that suddenly turn darker or brighter. Scenery never changes
+/// brightness by the same sign right across the picture at once, once the camera's motion is removed.
+pub fn bars(cur: &Frame, prev: &Frame, prev2: Option<&Frame>, mv: &Motion, out: &mut [f32; BH]) {
+    let jump = |old: &Frame, mv: &Motion, by: usize| -> f32 {
+        let (dx, dy) = (median(&mv.x), median(&mv.y));
+        let (mut up, mut down, mut sum, mut n) = (0, 0, 0f32, 0);
+        let qy = by as i32 * 8 + dy;
+        if qy < 0 || qy + 8 > H as i32 {
+            return 0.0;
+        }
+        for bx in 0..MW {
+            let (px, qx) = (bx * 16, bx as i32 * 16 + dx);
+            if qx < 0 || qx + 16 > W as i32 {
+                continue;
+            }
+            let mut d = 0f32;
+            for y in 0..8 {
+                let a = &cur.y[(by * 8 + y) * W + px..][..16];
+                let b = &old.y[(qy as usize + y) * W + qx as usize..][..16];
+                d += a.iter().sum::<f32>() - b.iter().sum::<f32>();
+            }
+            d /= 128.0;
+            n += 1;
+            sum += d.abs();
+            up += (d > tune::BAR.0) as i32;
+            down += (d < -tune::BAR.0) as i32;
+        }
+        if n >= 10 && up.max(down) as f32 >= n as f32 * 0.85 { sum / n as f32 } else { 0.0 }
+    };
+    let mut mv2: Option<Motion> = None;
+    for (by, o) in out.iter_mut().enumerate() {
+        let mut j = jump(prev, mv, by);
+        // If the frame before last agrees with this one, the bar was in the previous frame, not here.
+        if let (true, Some(p2)) = (j > 0.0, prev2) {
+            let v = mv2.get_or_insert_with(|| motion(cur, p2));
+            j = j.min(jump(p2, v, by));
+        }
+        *o = ramp(j, tune::BAR);
     }
 }
 

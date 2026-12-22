@@ -1,7 +1,7 @@
 // The Rust engine and the original JavaScript one (kept as a reference) behind the same interface.
 const Rust = require('../ui/js/engine.js')(require('../ui/js/engine.wasm.js')), Js = require('./reference.js')();
 exports.TYPES = Js.TYPES;
-exports.rust = () => { const s = Rust.createSession(); return { push: (img, w, h, t) => s.push(img, t), finish: () => { const r = s.finish(true); s.free(); return r; } }; };
+exports.rust = () => { const s = Rust.createSession(); return { push: (img, w, h, t) => s.push(img, t), finish: (freeze = true, gain = 1) => s.finish(freeze, gain) }; };
 exports.reference = () => {
   const s = Js.createStream();
   return { push: (img, w, h, t) => s.push(Js.prepare(img, w, h), t), finish: () => {

@@ -16,19 +16,29 @@
   </header>
 
   <section id="setup">
+    <div id="advice">
+      <h2>Compare the same flight, recorded at the same time</h2>
+      <p>Snowmark checks what every source showed at the same moment. That's only a fair test if they all received the same flight together.</p>
+      <ul>
+        <li><b>Do:</b> run every receiver or goggle at once, on the same channel, and record them all.</li>
+        <li><b>Avoid:</b> flying the route again for each one. Range, angle and interference change every time.</li>
+        <li><b>Match:</b> recording resolution and quality, and similar antennas in the same spot, unless that's what you're testing.</li>
+      </ul>
+    </div>
     <div class="bar">
       <h2>Sources</h2>
       <div class="actions"><button id="demo" class="quiet">Load demo flight</button><button id="add">Add footage</button></div>
       <input id="file" type="file" multiple hidden accept="video/*,.avi,.ts,.mts,.m2ts,.mov,.mp4,.mkv,.webm">
     </div>
     <div id="list"></div>
-    <button id="drop" class="drop"><strong>Drop DVR recordings here, or click to choose</strong><span>Add as many as you like, one per receiver, goggle or antenna. MP4, MOV, AVI, TS, MKV and WebM.</span></button>
+    <button id="drop" class="drop"><strong>Drop DVR recordings here, or click to choose</strong><span>One recording per receiver, goggle or antenna, all of the same flight. Add as many as you like. MP4, MOV, AVI, TS, MKV and WebM.</span></button>
     <div class="run">
-      <label><input type="checkbox" id="same" checked> <span>Same flight, line the recordings up in time</span></label>
+      <label><input type="checkbox" id="same" checked> <span>Same flight, recorded at the same time</span></label>
       <label><input type="checkbox" id="freeze" checked> <span>Count a frozen picture as lost</span></label>
       <button id="seeResults" class="quiet" hidden>View last results</button>
       <button id="go" class="primary" disabled>Run comparison</button>
     </div>
+    <p id="loose" hidden>⚠ Separate flights can't show which source is better. You'll get each recording's own score, but not a fair head-to-head.</p>
     <p id="status" role="status"></p>
   </section>
 
@@ -37,6 +47,7 @@
     <h2 id="headline" tabindex="-1"></h2>
     <p id="sub"></p>
     <div id="tiles"></div>
+    <div id="fair"></div>
     <div class="scroll"><table id="table"></table></div>
 
     <div class="pair">

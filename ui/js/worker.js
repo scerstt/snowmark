@@ -85,7 +85,7 @@ function WorkerMain() {
     post({ type: 'opened', info: { width: src.width, height: src.height, frames: n, duration: dur + (n > 1 ? dur / (n - 1) : 0), fps: n > 1 ? (n - 1) / dur : 0, codec: src.codec, container: src.container, crop }, thumb: mid }, [mid]);
   }
 
-  function finish(opts) { const r = stream.finish(opts.freezeIsLoss !== false); post({ type: 'done', r, damaged: src ? Math.max(0, src.samples.length - stream.count) : 0 }); }
+  function finish(opts) { const r = stream.finish(opts.freezeIsLoss !== false, opts.gain || 1); post({ type: 'done', r, damaged: src ? Math.max(0, src.samples.length - stream.count) : 0 }); }
   function begin() { if (stream) stream.free(); stream = A.createSession(); times = []; }
 
   async function analyze(m) {

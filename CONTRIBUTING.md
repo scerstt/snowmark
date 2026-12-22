@@ -21,7 +21,7 @@ Open an issue with the recorder or goggles used, the file type, and what you saw
 The README explains how the project is laid out and how to build it. Before opening a pull request:
 
 1. If you changed anything in `engine/`, run `npm run engine` and include the regenerated `ui/js/engine.wasm.js`.
-2. Run `node test/accuracy.js` and `node test/sync.js`.
+2. Run `node test/accuracy.js`, `node test/sync.js` and `node test/fairness.js`.
 3. If you changed file reading or the app itself, run `npm run build` and then `node test/desktop.js`.
 
 `test/accuracy.js` also compares the Rust engine with `test/reference.js`. If you mean to change how scoring works, change both and explain in the pull request what improved and how you checked it. Scores are only useful if they stay comparable, so scoring changes need evidence, ideally from real footage.

@@ -14,7 +14,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
     const shot = async (name, clip) => { if (shots) fs.writeFileSync(path.join(shots, name), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); };
     await send('Runtime.enable'); await send('Log.enable'); await run(`while(document.readyState!=='complete')await new Promise(r=>setTimeout(r,50))`);
     const demo = await run(`const w=ms=>new Promise(r=>setTimeout(r,ms)); $('demo').click(); while(sources.some(s=>s.state==='opening'))await w(50); const t=performance.now(); $('go').click(); await w(200); while(busy)await w(50); const ms=performance.now()-t; await w(900); return {ms:Math.round(ms),bridge:!!window.__TAURI__,hash:location.hash,headline:$('headline').textContent,scores:result.st.per.map(p=>+p.mean.toFixed(1)),offsets:result.list.map(s=>s.offset)}`);
-    console.log('demo', JSON.stringify(demo)); await shot('app-results.png');
+    console.log('demo', JSON.stringify(demo)); await shot('app-results.png'); await run(`$('back').click()`); await wait(300); await shot('app-setup.png');
     const src = fs.readFileSync(path.join(__dirname, 'formats.js'), 'utf8').replace(/const sys = await fetch.*\n/, '\n');
     const files = await run(`const m=await import(URL.createObjectURL(new Blob([${JSON.stringify(src)}],{type:'text/javascript'}))); return await m.run()`);
     console.log('raw frames', files.truth); for (const r of files.rows) console.log(' ', r.file.padEnd(22), r.error || `${r.frames} frames, score ${r.score} (${r.frozen} frozen, ${r.copies} repeated, ${r.unfrozen} without frozen), ${r.codec}`);

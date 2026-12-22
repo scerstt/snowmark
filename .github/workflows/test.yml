@@ -18,4 +18,5 @@ jobs:
       - run: |
           pids=(); for i in 0 1 2 3; do node test/accuracy.js $i/4 & pids+=($!); done
           node test/sync.js & pids+=($!)
+          node test/fairness.js & pids+=($!)
           for p in "${pids[@]}"; do wait "$p"; done

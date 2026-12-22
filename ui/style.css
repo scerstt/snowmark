@@ -96,3 +96,12 @@ tr.top td:first-child { font-weight: 600; }
   .strip, .stack, .pair .stack { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-bottom: 14px; }
   .run .primary { margin-left: 0; width: 100%; }
 }
+
+#advice { background: var(--surface); border-left: 3px solid var(--blue); border-radius: 0 8px 8px 0; padding: 18px 22px; margin-bottom: 28px; }
+#advice p { margin: 6px 0 10px; color: var(--ink2); max-width: 75ch; }
+#advice ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px 28px; }
+#advice li { color: var(--ink2); } #advice li b { color: var(--ink); }
+#loose { color: var(--warn); margin: 12px 0 0; }
+#fair { background: var(--surface); border-radius: 8px; padding: 14px 18px; margin-bottom: 20px; }
+#fair p { display: flex; gap: 10px; margin: 8px 0 0; max-width: 95ch; } #fair p span { color: var(--ink2); overflow-wrap: anywhere; }
+#fair .ok b { color: #0aac23; } #fair .warn b { color: var(--warn); } #fair .warn span { color: var(--ink); }

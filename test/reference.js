@@ -16,6 +16,7 @@ function AnalyzerFactory() {
     snowLo: 2.5, snowHi: 26,      // unexplained grain (grey levels, 0-255): visible .. unreadable
     streakLevel: 26, streakRun: 7,
     tearLo: 1.2, tearHi: 5,       // line displacement in 320-wide pixels
+    barLo: 12, barHi: 50,
     chromaLo: 3, chromaHi: 22, chromaWeight: 0.35,
     colourLossWeight: 0.35, rollDamage: 0.8,
     freezeSeconds: 0.25,
@@ -271,6 +272,24 @@ function AnalyzerFactory() {
     }
   }
 
+  // Full-width bands that suddenly turn darker or brighter.
+  function bars(cur, prev, prev2, mv, out) {
+    const jump = (old, v, by) => {
+      const dx = median(v.mx), dy = median(v.my), qy = by * 8 + dy; let up = 0, down = 0, sum = 0, n = 0; if (qy < 0 || qy + 8 > H) return 0;
+      for (let bx = 0; bx < MW; bx++) {
+        const px = bx * 16, qx = px + dx; if (qx < 0 || qx + 16 > W) continue; let d = 0;
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) d += (cur.Y[(by * 8 + y) * W + px + x] - old.Y[(qy + y) * W + qx + x]) / 128;
+        n++; sum += Math.abs(d); if (d > T.barLo) up++; if (d < -T.barLo) down++;
+      }
+      return n >= 10 && Math.max(up, down) >= n * 0.85 ? sum / n : 0;
+    };
+    let mv2 = null;
+    for (let by = 0; by < BH; by++) {
+      let j = jump(prev, mv, by); if (j > 0 && prev2) { mv2 = mv2 || motion(cur, prev2); j = Math.min(j, jump(prev2, mv2, by)); }
+      const d = clamp01((j - T.barLo) / (T.barHi - T.barLo)); for (let bx = 0; bx < BW; bx++) out[by * BW + bx] = Math.max(out[by * BW + bx], d);
+    }
+  }
+
   function chroma(cur, prev, mv, out) {
     for (let by = 0; by < MH; by++) for (let bx = 0; bx < MW; bx++) {
       const i = by * MW + bx, dx = Math.round(mv.mx[i] / 4), dy = Math.round(mv.my[i] / 4);
@@ -324,6 +343,7 @@ function AnalyzerFactory() {
     res.detail = snow(cur, prev, prev2, mv, layers[0]);
     streaks(cur, prev, mv, layers[1]);
     tearing(cur, prev, mv, layers[2]);
+    bars(cur, prev, prev2, mv, layers[2]);
     chroma(cur, prev, mv, layers[3]);
     const roll = rolled(cur, prev) ? T.rollDamage : 0;
     for (let i = 0; i < NB; i++) {
